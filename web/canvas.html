@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Liquid 2D</title>
+
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+    }
+  </style>
+</head>
+
+<body>
+  <noscript>
+    <p>This page requires JavaScript to run.</p>
+  </noscript>
+  <canvas id="canvas"></canvas>
+  <script>
+    var Module = {};
+    let sim;
+
+    class FPSCounter {
+      constructor() {
+        this.lastTime = performance.now();
+        this.frames = 0;
+        this.fps = 0;
+      }
+
+      update() {
+        const now = performance.now();
+        this.frames++;
+
+        if (now - this.lastTime >= 1000) {
+          this.fps = this.frames;
+          this.frames = 0;
+          this.lastTime = now;
+        }
+      }
+
+      getFPS() {
+        return this.fps;
+      }
+    }
+
+    const fpsCounter = new FPSCounter();
+
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let dpr = window.devicePixelRatio || 1;
+
+    function sizeCanvas() {
+      dpr = window.devicePixelRatio || 1;
+
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+
+      ctx.scale(dpr, dpr);
+
+      if (sim !== undefined) {
+        Module._pvfs_set_sim_size(sim, rect.width, rect.height, 0, 0, 0);
+      }
+    }
+
+    sizeCanvas();
+
+    window.addEventListener('resize', sizeCanvas);
+
+    function draw() {
+      if (sim === undefined) {
+        return;
+      }
+
+      const particlePtr = Module._pvfs_get_particle_positions(sim)
+      const numParticles = Module._pvfs_get_particle_count(sim);
+
+      if (numParticles === 0) {
+        return;
+      }
+
+      const particles = new Float32Array(Module.HEAPF32.buffer, particlePtr, numParticles * 2); // stride of 8
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+
+
+      for (let i = 0; i < numParticles; i++) {
+        const x = particles[i * 2 + 0];
+        const y = particles[i * 2 + 1];
+
+        ctx.fillRect(x, y, 3, 3);
+      }
+
+      fpsCounter.update();
+
+      ctx.fillText(`FPS: ${fpsCounter.getFPS()}`, 10, 20);
+
+      Module._pvfs_update_sim(sim, 1.0);
+
+      requestAnimationFrame(draw);
+    }
+
+
+    Module.onRuntimeInitialized = () => {
+      sim = Module._pvfs_new_sim(40000, 4, 40000, 4096);
+      console.log(sim);
+
+      const rect = canvas.getBoundingClientRect();
+      Module._pvfs_set_sim_size(sim, rect.width, rect.height, 0, 0, 1);
+
+      for (let i = 0; i < 4; i++) {
+        Module._pvfs_add_material(sim, 1.0 - (i * 0.25), 2.0, .25, .25);
+      }
+
+      for (let i = 0; i < 4; i++) {
+        Module._pvfs_add_particles(sim, 5000, i, 0, 0, rect.width, rect.height);
+      }
+
+      // make odd
+      Module._pvfs_add_particles(sim, 1, 0, 0, 0, rect.width, rect.height);
+
+      draw();
+    };
+  </script>
+  <script src="pvfs2d_v2.js"></script>
+</body>
+
+</html>

@@ -1,0 +1,26 @@
+.PHONY: build test sanitizer serve clean
+
+BUILD_DIR := build/Release
+SANITIZER_BIN := build/pvfs_sanitizer
+
+build:
+	emcmake cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
+	cmake --build $(BUILD_DIR) -j
+
+test: build
+	node test/smoke.test.mjs
+
+sanitizer:
+	@mkdir -p build
+	clang++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-Isrc src/pvfs.cpp src/pvfs_collision.cpp src/pvfs_interaction.cpp \
+		src/pvfs_query.cpp src/pvfs_ops.cpp test/sanitizer.cpp \
+		-o $(SANITIZER_BIN)
+	./$(SANITIZER_BIN)
+
+serve: build
+	@echo "Serving demo at http://localhost:8080"
+	python3 -m http.server 8080 --directory $(BUILD_DIR)
+
+clean:
+	rm -rf build

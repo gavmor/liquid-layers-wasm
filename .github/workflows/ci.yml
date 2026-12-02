@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  wasm-and-smoke:
+    name: Build WASM + Smoke Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Configure & Build Release WASM
+        run: |
+          emcmake cmake -S . -B build/Release -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/Release -j
+
+      - name: Run Node Smoke Suite
+        run: node test/smoke.test.mjs
+
+  native-sanitizer:
+    name: Native ASan + UBSan Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & Run ASan/UBSan Suite
+        run: |
+          clang++ -std=c++23 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
+            -Isrc src/pvfs.cpp src/pvfs_collision.cpp src/pvfs_interaction.cpp \
+            src/pvfs_query.cpp src/pvfs_ops.cpp test/sanitizer.cpp \
+            -o /tmp/pvfs_sanitizer
+          /tmp/pvfs_sanitizer

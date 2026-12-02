@@ -1,0 +1,115 @@
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+#include "../src/pvfs.h"
+#include "../src/pvfs_collision.h"
+#include "../src/pvfs_interaction.h"
+#include "../src/pvfs_ops.h"
+#include "../src/pvfs_query.h"
+
+static void step(pvfs::Simulation *sim, float dt = 1.0f) {
+  pvfs_update_sim_before_collisions(sim, dt);
+  pvfs_update_sim_after_collisions(sim, dt);
+}
+
+int main() {
+  // 1. Negative reserve counts must not throw/abort.
+  pvfs::Simulation *negSim = pvfs_new_sim(-10, -5, -100, -10);
+  pvfs_delete_sim(negSim);
+
+  // 2. Basic sim + all 6 legacy colliders BEFORE first step (stale/unbuilt hash).
+  pvfs::Simulation *sim = pvfs_new_sim(1024, 4, 256, 128);
+  pvfs_add_material(sim, 1.0f, 1.0f, 1.0f, 1.0f);
+  pvfs_add_material(sim, 1.5f, 1.0f, 1.0f, 1.0f);
+  pvfs_add_material(sim, 2.0f, 1.0f, 1.0f, 1.0f);
+  pvfs_add_material(sim, 2.5f, 1.0f, 1.0f, 1.0f);
+
+  // Calling colliders and fill_grid before pvfs_set_sim_size must not crash or OOB.
+  pvfs_add_particles(sim, 64, 0, 10, 10, 100, 100);
+  pvfs_collide_particles_circle(sim, 50, 50, 30);
+  pvfs_collide_particles_line(sim, 10, 10, 90, 90, 10);
+  pvfs_collide_particles_line_cap(sim, 50, 50, 1, 0, 0, 1, 10);
+  pvfs_collide_particles_line_no_cap(sim, 10, 10, 90, 90, 10);
+  pvfs_collide_particles_rect(sim, 20, 20, 80, 80);
+  pvfs_collide_particles_rotated_rect(sim, 30, 30, 40, 20, 0.5f, 1.0f);
+  pvfs_fill_grid(sim, 8, 8);
+  pvfs_nbody(sim, 1.0f);
+
+  // 3. Resize shrink regression (previously wrote OOB past headParticleIds).
+  pvfs_set_sim_size(sim, 1200.0f, 900.0f, 0.0f, 0.0f, 1);
+  pvfs_add_particles(sim, 1000, 1, 0, 0, 1200, 900);
+  step(sim);
+  // Shrink dramatically so old occupied cell IDs exceed new numCells.
+  pvfs_set_sim_size(sim, 200.0f, 150.0f, 0.0f, 0.0f, 0);
+  step(sim);
+  // Legacy colliders right after delete (stale hash) must not OOB.
+  pvfs_delete_particles(sim, 100, 75, 50);
+  pvfs_collide_particles_circle(sim, 100, 75, 40);
+  pvfs_collide_particles_rect(sim, 40, 40, 120, 120);
+  step(sim);
+  assert(pvfs_check_finite(sim) == -1);
+
+  // 4. Bitset lock at index >= 31 (tests j == 31 shift UB) + compact shrink tail bits.
+  pvfs_lock_particles(sim, 100, 75, 1000);
+  step(sim);
+  pvfs_delete_particles(sim, 100, 75, 80);
+  step(sim);
+  assert(pvfs_check_finite(sim) == -1);
+
+  // 5. Divide-by-zero / non-finite input guards.
+  pvfs_attract_particles(sim, 50, 50, 0.0f, 1.0f);
+  pvfs_attract_particles(sim, 50, 50, -5.0f, 1.0f);
+  pvfs_vortex_sim(sim, 50, 50, 0.0f, 1.0f);
+  pvfs_set_sim_size(sim, 0.0f, 0.0f, 0.0f, 0.0f, 0);
+  pvfs_update_sim_after_collisions(sim, 0.0f);
+  assert(pvfs_check_finite(sim) == -1);
+
+  // 6. NaN particle before fill_grid must not OOB.
+  float *pos = pvfs_get_particle_positions(sim);
+  if (pvfs_get_particle_count(sim) > 0) {
+    pos[0] = std::numeric_limits<float>::quiet_NaN();
+    pvfs_fill_grid(sim, 8, 8);
+    step(sim);
+    assert(pvfs_check_finite(sim) == -1);
+  }
+
+  // 7. Multi-sim nbody isolation (no shared global buffers).
+  pvfs::Simulation *sim2 = pvfs_new_sim(512, 4, 256, 128);
+  pvfs_add_material(sim2, 1.0f, 1.0f, 1.0f, 1.0f);
+  pvfs_set_sim_size(sim2, 400.0f, 400.0f, 0.0f, 0.0f, 1);
+  pvfs_add_particles(sim2, 200, 0, 50, 50, 350, 350);
+  pvfs_update_sim_before_collisions(sim, 1.0f);
+  pvfs_update_sim_before_collisions(sim2, 1.0f);
+  pvfs_nbody(sim, 1.0f);
+  pvfs_nbody(sim2, 1.0f);
+  pvfs_update_sim_after_collisions(sim, 1.0f);
+  pvfs_update_sim_after_collisions(sim2, 1.0f);
+  assert(pvfs_check_finite(sim) == -1);
+  assert(pvfs_check_finite(sim2) == -1);
+
+  // 8. Query with materialIds and moving colliders + ops buffer.
+  float out[16] = {};
+  pvfs_query_circle(sim2, 200, 200, 150, 0xFU, 0xFFFFU, out);
+  pvfs_collide_box_moving(sim2, 200, 200, 40, 20, 0.4f, 1.0f, -0.5f, 0.02f, 10.0f, out);
+  float *ops = pvfs_ops_buffer(sim2, 2);
+  ops[0] = PVFS_OP_EMIT;
+  ops[1] = 0;
+  ops[2] = 10;
+  ops[3] = 100;
+  ops[4] = 100;
+  ops[5] = 150;
+  ops[6] = 150;
+  ops[7] = 1.0f;
+  ops[8] = 0.0f;
+  ops[9] = 0.1f;
+  pvfs_run_ops(sim2, 0, 1);
+  step(sim2);
+  assert(pvfs_check_finite(sim2) == -1);
+
+  pvfs_delete_sim(sim2);
+  pvfs_delete_sim(sim);
+  std::printf("ok   native ASan+UBSan suite passed\n");
+  return 0;
+}
