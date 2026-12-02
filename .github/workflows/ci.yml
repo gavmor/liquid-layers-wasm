@@ -20,6 +20,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install TypeScript for --emit-tsd
+        run: npm install -g typescript
+
       - name: Configure & Build Release WASM
         run: |
           emcmake cmake -S . -B build/Release -DCMAKE_BUILD_TYPE=Release
