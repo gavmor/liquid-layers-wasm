@@ -44,6 +44,14 @@ float *pvfs_get_particle_positions(pvfs::Simulation *sim);
 EMSCRIPTEN_KEEPALIVE
 uint8_t *pvfs_get_particle_material_ids(pvfs::Simulation *sim);
 
+// Per-particle chemical charge / structural integrity in [0, 1] (zero-copy WASM buffer).
+EMSCRIPTEN_KEEPALIVE
+float *pvfs_get_particle_charges(pvfs::Simulation *sim);
+
+// Per-particle active reaction glow in [0, 255] for WebGL fizz rendering.
+EMSCRIPTEN_KEEPALIVE
+uint8_t *pvfs_get_particle_reaction_flash(pvfs::Simulation *sim);
+
 EMSCRIPTEN_KEEPALIVE
 int pvfs_get_particle_count(pvfs::Simulation *sim);
 
@@ -58,6 +66,20 @@ void pvfs_set_sim_gravity(pvfs::Simulation *sim, float x, float y);
 
 EMSCRIPTEN_KEEPALIVE
 void pvfs_set_parameters(pvfs::Simulation *sim, float sameSurfaceTension, float diffSurfaceTension, float stiffness, float stiffnessNear, float pMass0, float pMass1, float pMass2, float pMass3);
+
+// Per-material physics overrides (works for any material id in [0, kMaxMaterials)).
+EMSCRIPTEN_KEEPALIVE
+void pvfs_set_material_physics(pvfs::Simulation *sim, int materialId, float particleMass, float gravityScale, float lockStiffness);
+
+// Per-material phase transition & decay rules.
+// depletedMaterialId: >= 0 flips to that material, -1 keeps material, -2 evaporates particle.
+EMSCRIPTEN_KEEPALIVE
+void pvfs_set_material_phase(pvfs::Simulation *sim, int materialId, float decayRate, float surfacePopDensity, int depletedMaterialId, float depletedCharge, float unlockCharge);
+
+// Spawns a regular hexagonal-ish lattice of solid particles spaced by spacingRatio * kernelRadius.
+// Optionally locks them in place and/or builds viscoelastic springs between neighbors.
+EMSCRIPTEN_KEEPALIVE
+int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings);
 
 EMSCRIPTEN_KEEPALIVE
 void pvfs_nbody(pvfs::Simulation *sim, float strength);

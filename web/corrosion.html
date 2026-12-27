@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+  <title>Liquid Layers — Corrosion Lab</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #06080a;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: none;
+    }
+
+    canvas {
+      display: block;
+      -webkit-user-select: none;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #overlay {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      color: #ffffff99;
+      font-size: 13px;
+      line-height: 1.45;
+      pointer-events: none;
+    }
+
+    #overlay p {
+      margin: 0;
+    }
+
+    #info {
+      margin-top: 8px;
+      padding: 8px 10px;
+      background: #00000099;
+      border-radius: 6px;
+      max-width: 340px;
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    .lil-gui {
+      --font-size: 12px;
+    }
+  </style>
+  <link rel="icon" type="image/x-icon" href="favicon.ico">
+</head>
+
+<body>
+  <div id="overlay">
+    <p id="hud">loading wasm…</p>
+    <div id="info" class="hidden">
+      <p><b>Corrosion Lab (PVFS + Chemistry + Viscoelastic Springs)</b></p>
+      <p>Pointer: active tool (default: Pour Acid)</p>
+      <p>1: Acid &nbsp; 2: Water &nbsp; 3: Metal &nbsp; 4: Stone &nbsp; 5: Glass &nbsp; 6: Sludge</p>
+      <p>A: Attract &nbsp; R: Repel &nbsp; X/Z: Vortex &nbsp; D: Delete &nbsp; `: Lock</p>
+      <p>Space: Reset preset &nbsp; I: Toggle help &nbsp; U: Toggle UI</p>
+      <p>Mouse wheel: Brush size</p>
+    </div>
+  </div>
+  <canvas id="canvas"></canvas>
+
+  <script type="module">
+    import GUI from './lil-gui.esm.min.js';
+    import createPVFS from './pvfs2d.js';
+
+    // Material IDs (density layering: SLUDGE > ACID > WATER > GAS)
+    const MAT = {
+      SLUDGE: 0, // heavy spent reactant (self-passivates flat floors)
+      ACID:   1, // corrosive green reagent -> neutralizes to WATER
+      WATER:  2, // neutral fluid
+      METAL:  3, // viscoelastic spring solid -> corrodes to SLUDGE + GAS
+      STONE:  4, // slower-corroding solid -> corrodes to SLUDGE + GAS
+      GLASS:  5, // inert vessel / pillar (reactivity = 0)
+      GAS:    6, // buoyant fizz bubbles (negative gravity, pops at free surface)
+    };
+    const MAT_KEEP = -1;
+    const MAT_EVAPORATE = -2;
+
+    const params = {
+      preset: 'Acid Bridge',
+      action: 'pour_acid',
+      brushSize: 55,
+      forceStrength: 0.65,
+      autoPour: true,
+      showSprings: true,
+      // Solver
+      sameRestDensity: 6.5,
+      diffRestDensity: 0.08,
+      stiffness: 0.14,
+      stiffnessNear: 2.0,
+      gravX: 0.0,
+      gravY: 0.9,
+      stepsPerFrame: 3,
+      // Chemistry
+      metalRate: 0.0085,
+      stoneRate: 0.0032,
+      stoich: 0.65,
+      gasChance: 0.24,
+      fizzImpulse: 0.04,
+      // Viscoelastic metal springs
+      metalSpringK: 0.38,
+      metalYield: 0.08,
+      metalPlasticity: 0.22,
+      metalBreakCharge: 0.35,
+      reset: () => loadPreset(params.preset),
+      toggleInfo: () => document.getElementById('info').classList.toggle('hidden'),
+    };
+
+    const canvas = document.getElementById('canvas');
+    const gl = canvas.getContext('webgl2', { antialias: false, depth: false });
+    const hud = document.getElementById('hud');
+
+    let dpr = window.devicePixelRatio || 1;
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+    let M = null;
+    let sim = 0;
+
+    function sizeCanvas() {
+      dpr = window.devicePixelRatio || 1;
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      canvas.style.width = viewW + 'px';
+      canvas.style.height = viewH + 'px';
+      canvas.width = Math.floor(viewW * dpr);
+      canvas.height = Math.floor(viewH * dpr);
+      if (M && sim) {
+        M._pvfs_set_sim_size(sim, viewW, viewH, 0, 0, 0);
+      }
+    }
+    sizeCanvas();
+    window.addEventListener('resize', sizeCanvas);
+
+    // ---- WebGL2 shaders (Grant Kot point-sprite style + charge/flash tinting) ----
+    const vsSource = `#version 300 es
+      in vec2 a_position;
+      in uint a_material;
+      in float a_charge;
+      in float a_flash;
+      uniform vec2 u_resolution;
+      uniform float u_pointSize;
+      out vec4 v_color;
+
+      void main() {
+        vec2 clip = (a_position / u_resolution) * 2.0 - 1.0;
+        gl_Position = vec4(clip * vec2(1.0, -1.0), 0.0, 1.0);
+        gl_PointSize = a_material == 6u ? u_pointSize * 0.78 : u_pointSize;
+
+        float c = clamp(a_charge, 0.0, 1.0);
+        vec3 col = vec3(0.5);
+
+        if (a_material == 0u) {
+          // SLUDGE: heavy murky olive-brown
+          col = vec3(0.27, 0.25, 0.14);
+        } else if (a_material == 1u) {
+          // ACID: bright corrosive neon green -> murky grey-green as neutralized
+          col = mix(vec3(0.32, 0.45, 0.34), vec3(0.28, 0.98, 0.22), c);
+        } else if (a_material == 2u) {
+          // WATER: translucent cool blue
+          col = vec3(0.18, 0.56, 0.92);
+        } else if (a_material == 3u) {
+          // METAL: steel blue-silver -> dark pitted rust as charge drops
+          col = mix(vec3(0.24, 0.17, 0.13), vec3(0.66, 0.74, 0.82), c);
+        } else if (a_material == 4u) {
+          // STONE: warm granite -> dark pitted ochre
+          col = mix(vec3(0.26, 0.21, 0.18), vec3(0.62, 0.56, 0.48), c);
+        } else if (a_material == 5u) {
+          // GLASS: crisp inert cyan-white
+          col = vec3(0.70, 0.92, 0.98);
+        } else {
+          // GAS: glowing pale lime-white fizz bubbles
+          col = mix(vec3(0.65, 0.95, 0.72), vec3(0.95, 1.0, 0.92), c);
+        }
+
+        // Active reaction boundary foam/emissive spike
+        col = mix(col, vec3(0.92, 1.0, 0.72), a_flash * 0.75);
+        v_color = vec4(col, a_material == 6u ? 0.85 : 1.0);
+      }
+    `;
+
+    const fsSource = `#version 300 es
+      precision highp float;
+      in vec4 v_color;
+      out vec4 outColor;
+      void main() {
+        vec2 coord = gl_PointCoord - vec2(0.5);
+        float d = length(coord);
+        if (d > 0.5) discard;
+        float shade = 1.0 - smoothstep(0.32, 0.5, d) * 0.22;
+        outColor = vec4(v_color.rgb * shade, v_color.a);
+      }
+    `;
+
+    const lineVsSource = `#version 300 es
+      in vec2 a_position;
+      in float a_health;
+      uniform vec2 u_resolution;
+      out vec4 v_color;
+      void main() {
+        vec2 clip = (a_position / u_resolution) * 2.0 - 1.0;
+        gl_Position = vec4(clip * vec2(1.0, -1.0), 0.0, 1.0);
+        vec3 col = mix(vec3(1.0, 0.35, 0.15), vec3(0.72, 0.86, 0.96), clamp(a_health, 0.0, 1.0));
+        v_color = vec4(col, 0.35);
+      }
+    `;
+
+    const lineFsSource = `#version 300 es
+      precision highp float;
+      in vec4 v_color;
+      out vec4 outColor;
+      void main() {
+        outColor = v_color;
+      }
+    `;
+
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(sh));
+      }
+      return sh;
+    }
+
+    function link(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(p));
+      }
+      return p;
+    }
+
+    const program = link(vsSource, fsSource);
+    const lineProgram = link(lineVsSource, lineFsSource);
+
+    const loc = {
+      pos: gl.getAttribLocation(program, 'a_position'),
+      mat: gl.getAttribLocation(program, 'a_material'),
+      charge: gl.getAttribLocation(program, 'a_charge'),
+      flash: gl.getAttribLocation(program, 'a_flash'),
+      res: gl.getUniformLocation(program, 'u_resolution'),
+      ptSize: gl.getUniformLocation(program, 'u_pointSize'),
+    };
+
+    const lineLoc = {
+      pos: gl.getAttribLocation(lineProgram, 'a_position'),
+      health: gl.getAttribLocation(lineProgram, 'a_health'),
+      res: gl.getUniformLocation(lineProgram, 'u_resolution'),
+    };
+
+    const batchSize = 65536;
+    const posBuf = gl.createBuffer();
+    const matBuf = gl.createBuffer();
+    const chargeBuf = gl.createBuffer();
+    const flashBuf = gl.createBuffer();
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, batchSize * 8, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(loc.pos, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(loc.pos);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, matBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, batchSize, gl.DYNAMIC_DRAW);
+    gl.vertexAttribIPointer(loc.mat, 1, gl.UNSIGNED_BYTE, 0, 0);
+    gl.enableVertexAttribArray(loc.mat);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, chargeBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, batchSize * 4, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(loc.charge, 1, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(loc.charge);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, flashBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, batchSize, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(loc.flash, 1, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.enableVertexAttribArray(loc.flash);
+
+    gl.bindVertexArray(null);
+
+    const maxLineVerts = 65536;
+    const linePosBuf = gl.createBuffer();
+    const lineHealthBuf = gl.createBuffer();
+    const lineVao = gl.createVertexArray();
+    gl.bindVertexArray(lineVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, linePosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, maxLineVerts * 8, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(lineLoc.pos, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(lineLoc.pos);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineHealthBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, maxLineVerts * 4, gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(lineLoc.health, 1, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(lineLoc.health);
+    gl.bindVertexArray(null);
+
+    const linePosScratch = new Float32Array(maxLineVerts * 2);
+    const lineHealthScratch = new Float32Array(maxLineVerts);
+
+    // ---- Simulation configuration ----
+    function applyPhysicsConfig() {
+      if (!M || !sim) return;
+      M._pvfs_set_sim_gravity(sim, params.gravX, params.gravY);
+      M._pvfs_set_parameters(
+        sim,
+        params.sameRestDensity,
+        params.diffRestDensity,
+        params.stiffness,
+        params.stiffnessNear,
+        1.45, // SLUDGE (heaviest -> settles and passivates horizontal floors)
+        1.05, // ACID (heavier than water, lighter than sludge)
+        0.82, // WATER (neutralized acid floats above fresh acid & sludge)
+        1.25  // METAL
+      );
+      M._pvfs_set_material_physics(sim, MAT.SLUDGE, 1.45, 1.0, 0.1);
+      M._pvfs_set_material_physics(sim, MAT.ACID,   1.05, 1.0, 0.1);
+      M._pvfs_set_material_physics(sim, MAT.WATER,  0.82, 1.0, 0.1);
+      M._pvfs_set_material_physics(sim, MAT.METAL,  1.25, 1.0, 0.85);
+      M._pvfs_set_material_physics(sim, MAT.STONE,  1.35, 1.0, 0.90);
+      M._pvfs_set_material_physics(sim, MAT.GLASS,  1.50, 1.0, 1.00);
+      M._pvfs_set_material_physics(sim, MAT.GAS,    0.20, -0.45, 0.1);
+
+      // Phase transitions
+      M._pvfs_set_material_phase(sim, MAT.SLUDGE, 0.0, 0.0, MAT_KEEP, 1.0, 0.0);
+      M._pvfs_set_material_phase(sim, MAT.ACID,   0.0, 0.0, MAT.WATER, 1.0, 0.0);
+      M._pvfs_set_material_phase(sim, MAT.WATER,  0.0, 0.0, MAT_KEEP, 1.0, 0.0);
+      M._pvfs_set_material_phase(sim, MAT.METAL,  0.0, 0.0, MAT.SLUDGE, 1.0, 0.25);
+      M._pvfs_set_material_phase(sim, MAT.STONE,  0.0, 0.0, MAT.SLUDGE, 1.0, 0.20);
+      M._pvfs_set_material_phase(sim, MAT.GLASS,  0.0, 0.0, MAT_KEEP, 1.0, 0.0);
+      M._pvfs_set_material_phase(sim, MAT.GAS,    0.008, 1.4, MAT_EVAPORATE, 0.0, 0.0);
+
+      // Viscoelastic springs on METAL (formRatio 0 = structural bonds only, no cold-welding)
+      M._pvfs_set_material_springs(
+        sim,
+        MAT.METAL,
+        params.metalSpringK,
+        params.metalYield,
+        params.metalPlasticity,
+        params.metalBreakCharge,
+        0.0
+      );
+
+      // Corrosion LUT (GLASS intentionally has 0 reactivity)
+      M._pvfs_clear_reactions(sim);
+      M._pvfs_set_reaction(sim, MAT.ACID, MAT.METAL, params.metalRate, params.stoich, MAT.GAS, params.gasChance, params.fizzImpulse);
+      M._pvfs_set_reaction(sim, MAT.ACID, MAT.STONE, params.stoneRate, params.stoich * 1.2, MAT.GAS, params.gasChance * 0.7, params.fizzImpulse * 0.7);
+    }
+
+    function createFreshSim() {
+      if (sim) M._pvfs_delete_sim(sim);
+      sim = M._pvfs_new_sim(24000, 8, 24000, 4096);
+      M._pvfs_set_sim_size(sim, viewW, viewH, 0, 0, 1);
+      M._pvfs_set_max_particles(sim, 22000);
+      for (let i = 0; i < 7; i++) {
+        M._pvfs_add_material(sim, 1.0, 2.0, 0.25, 0.25);
+      }
+      applyPhysicsConfig();
+    }
+
+    let pourEmitter = null;
+
+    function loadPreset(name) {
+      createFreshSim();
+      const cx = viewW * 0.5;
+      const cy = viewH * 0.5;
+      const span = Math.min(viewW * 0.62, 680);
+      const x0 = cx - span * 0.5;
+      const x1 = cx + span * 0.5;
+      const kr = M._pvfs_get_kernel_radius(sim);
+
+      if (name === 'Acid Bridge') {
+        const bridgeY = cy - 40;
+        const thick = Math.max(26, kr * 2.6);
+        // Inert glass end pillars
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x0 - 40, bridgeY - 20, x0 + 26, viewH - 30, 0.52, 1, 0);
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x1 - 26, bridgeY - 20, x1 + 40, viewH - 30, 0.52, 1, 0);
+        // Viscoelastic spring-welded metal bridge spanning the pillars
+        M._pvfs_add_solid_rect(sim, MAT.METAL, x0 + 18, bridgeY, x1 - 18, bridgeY + thick, 0.54, 0, 1);
+        // Pin bridge ends to the glass abutments
+        M._pvfs_lock_particles_of_material(sim, x0 + 26, bridgeY + thick * 0.5, thick * 1.4, MAT.METAL);
+        M._pvfs_lock_particles_of_material(sim, x1 - 26, bridgeY + thick * 0.5, thick * 1.4, MAT.METAL);
+        // Lower stone shelf inside the catch basin
+        M._pvfs_add_solid_rect(sim, MAT.STONE, cx - span * 0.34, cy + 130, cx + span * 0.34, cy + 160, 0.55, 1, 0);
+        // Initial splash of acid right above center of bridge
+        M._pvfs_add_particles(sim, 900, MAT.ACID, cx - 75, bridgeY - 110, cx + 75, bridgeY - 24);
+        pourEmitter = { x: cx, y: Math.max(40, bridgeY - 165), rate: 6 };
+      } else if (name === 'Vertical Wall Breach') {
+        const wallY0 = cy - 150;
+        const wallY1 = cy + 170;
+        // Inert glass beaker floor and outer walls
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x0, wallY1, x1, wallY1 + 26, 0.52, 1, 0);
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x0, wallY0, x0 + 24, wallY1, 0.52, 1, 0);
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x1 - 24, wallY0, x1, wallY1, 0.52, 1, 0);
+        // Corrodible vertical metal bulkhead separating left acid chamber from right water basin
+        M._pvfs_add_solid_rect(sim, MAT.METAL, cx - 18, wallY0 + 20, cx + 18, wallY1 - 4, 0.52, 1, 0);
+        // Fill left chamber with fresh acid, right chamber with calm water
+        M._pvfs_add_particles(sim, 2600, MAT.ACID, x0 + 34, wallY0 + 40, cx - 28, wallY1 - 12);
+        M._pvfs_add_particles(sim, 1600, MAT.WATER, cx + 28, cy + 10, x1 - 34, wallY1 - 12);
+        pourEmitter = { x: (x0 + cx) * 0.5, y: wallY0 + 18, rate: 4 };
+      } else {
+        // Passivation Floor
+        const floorY = cy + 90;
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x0, cy - 110, x0 + 24, floorY + 70, 0.52, 1, 0);
+        M._pvfs_add_solid_rect(sim, MAT.GLASS, x1 - 24, cy - 110, x1, floorY + 70, 0.52, 1, 0);
+        // Thick horizontal metal bed that builds a heavy sludge passivation blanket
+        M._pvfs_add_solid_rect(sim, MAT.METAL, x0 + 26, floorY, x1 - 26, floorY + 70, 0.52, 1, 0);
+        M._pvfs_add_particles(sim, 2800, MAT.ACID, x0 + 36, cy - 80, x1 - 36, floorY - 12);
+        pourEmitter = null;
+      }
+    }
+
+    // ---- GUI ----
+    const gui = new GUI({ title: 'Corrosion Lab' });
+    gui.add(params, 'preset', ['Acid Bridge', 'Vertical Wall Breach', 'Passivation Floor']).onChange(loadPreset);
+    gui.add(params, 'action', ['pour_acid', 'pour_water', 'paint_metal', 'paint_stone', 'paint_glass', 'drag', 'vortex', 'attract', 'repel', 'recharge', 'delete']).name('Tool');
+    const brushCtrl = gui.add(params, 'brushSize', 14, 220, 1).name('Brush');
+    gui.add(params, 'autoPour').name('Auto Pour');
+    gui.add(params, 'showSprings').name('Draw Springs');
+    gui.add(params, 'reset').name('Reset Preset');
+    gui.add(params, 'toggleInfo').name('Help (I)');
+
+    const chemFolder = gui.addFolder('Chemistry');
+    chemFolder.add(params, 'metalRate', 0.001, 0.03, 0.0005).onChange(applyPhysicsConfig);
+    chemFolder.add(params, 'stoneRate', 0.0005, 0.02, 0.0005).onChange(applyPhysicsConfig);
+    chemFolder.add(params, 'stoich', 0.1, 2.0, 0.05).onChange(applyPhysicsConfig);
+    chemFolder.add(params, 'gasChance', 0.0, 0.8, 0.02).onChange(applyPhysicsConfig);
+    chemFolder.add(params, 'fizzImpulse', 0.0, 0.15, 0.005).onChange(applyPhysicsConfig);
+    chemFolder.close();
+
+    const springFolder = gui.addFolder('Viscoelastic Springs');
+    springFolder.add(params, 'metalSpringK', 0.0, 1.0, 0.02).onChange(applyPhysicsConfig);
+    springFolder.add(params, 'metalYield', 0.01, 0.4, 0.01).onChange(applyPhysicsConfig);
+    springFolder.add(params, 'metalPlasticity', 0.0, 0.8, 0.02).onChange(applyPhysicsConfig);
+    springFolder.add(params, 'metalBreakCharge', 0.05, 0.8, 0.02).onChange(applyPhysicsConfig);
+    springFolder.close();
+
+    const simFolder = gui.addFolder('Solver');
+    simFolder.add(params, 'gravX', -1, 1, 0.05).onChange(applyPhysicsConfig);
+    simFolder.add(params, 'gravY', -1, 1, 0.05).onChange(applyPhysicsConfig);
+    simFolder.add(params, 'stepsPerFrame', 1, 5, 1);
+    simFolder.close();
+
+    // ---- Input ----
+    const pointers = {};
+    const keys = {};
+    let mouseX = viewW * 0.5;
+    let mouseY = viewH * 0.5;
+
+    canvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY, vx: 0, vy: 0, moved: false };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      e.preventDefault();
+      const p = pointers[e.pointerId];
+      if (p) {
+        p.vx = p.moved ? e.clientX - p.x : 0;
+        p.vy = p.moved ? e.clientY - p.y : 0;
+        p.x = e.clientX;
+        p.y = e.clientY;
+        p.moved = true;
+      }
+      mouseX = e.clientX;
+      mouseY = e.clientY;
+    });
+    ['pointerup', 'pointercancel', 'pointerleave', 'pointerout'].forEach((ev) => {
+      canvas.addEventListener(ev, (e) => {
+        delete pointers[e.pointerId];
+      });
+    });
+
+    document.addEventListener('wheel', (e) => {
+      params.brushSize = Math.max(14, Math.min(220, params.brushSize - e.deltaY * 0.15));
+      brushCtrl.updateDisplay();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      keys[e.key] = true;
+      if (e.key === ' ') {
+        e.preventDefault();
+        loadPreset(params.preset);
+      } else if (e.key === 'i') {
+        document.getElementById('info').classList.toggle('hidden');
+      } else if (e.key === 'u') {
+        if (gui._hidden) gui.show();
+        else gui.hide();
+      }
+    });
+    document.addEventListener('keyup', (e) => { keys[e.key] = false; });
+    window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+    // ---- Main loop ----
+    let frames = 0;
+    let fps = 60;
+    let lastFpsTime = performance.now();
+
+    function applyTools(substeps) {
+      if (params.autoPour && pourEmitter) {
+        const t = performance.now() * 0.0012;
+        const sway = Math.sin(t) * 28;
+        M._pvfs_add_particles_vel(sim, pourEmitter.rate, MAT.ACID, pourEmitter.x + sway - 10, pourEmitter.y, pourEmitter.x + sway + 10, pourEmitter.y + 8, 0, 1.5, 0.25);
+      }
+
+      for (const id in pointers) {
+        const p = pointers[id];
+        const r = params.brushSize;
+        switch (params.action) {
+          case 'pour_acid':
+            M._pvfs_add_particles_vel(sim, 10, MAT.ACID, p.x - 14, p.y - 14, p.x + 14, p.y + 14, p.vx / substeps * 0.4, p.vy / substeps * 0.4, 0.3);
+            break;
+          case 'pour_water':
+            M._pvfs_add_particles_vel(sim, 10, MAT.WATER, p.x - 14, p.y - 14, p.x + 14, p.y + 14, p.vx / substeps * 0.4, p.vy / substeps * 0.4, 0.3);
+            break;
+          case 'paint_metal':
+            M._pvfs_add_solid_rect(sim, MAT.METAL, p.x - r * 0.35, p.y - r * 0.35, p.x + r * 0.35, p.y + r * 0.35, 0.56, 0, 1);
+            break;
+          case 'paint_stone':
+            M._pvfs_add_solid_rect(sim, MAT.STONE, p.x - r * 0.35, p.y - r * 0.35, p.x + r * 0.35, p.y + r * 0.35, 0.56, 1, 0);
+            break;
+          case 'paint_glass':
+            M._pvfs_add_solid_rect(sim, MAT.GLASS, p.x - r * 0.35, p.y - r * 0.35, p.x + r * 0.35, p.y + r * 0.35, 0.56, 1, 0);
+            break;
+          case 'drag':
+            M._pvfs_drag_particles(sim, p.x, p.y, r, p.vx / substeps, p.vy / substeps);
+            break;
+          case 'vortex':
+            M._pvfs_vortex_sim(sim, p.x, p.y, r, params.forceStrength);
+            break;
+          case 'attract':
+            M._pvfs_attract_particles(sim, p.x, p.y, r, params.forceStrength);
+            break;
+          case 'repel':
+            M._pvfs_attract_particles(sim, p.x, p.y, r, -params.forceStrength);
+            break;
+          case 'recharge':
+            M._pvfs_set_particle_charges(sim, p.x, p.y, r, -1, 1.0);
+            break;
+          case 'delete':
+            M._pvfs_delete_particles(sim, p.x, p.y, r);
+            break;
+        }
+      }
+
+      const keyEmit = { '1': MAT.ACID, '2': MAT.WATER, '3': MAT.METAL, '4': MAT.STONE, '5': MAT.GLASS, '6': MAT.SLUDGE };
+      for (const [k, matId] of Object.entries(keyEmit)) {
+        if (keys[k]) {
+          M._pvfs_add_particles(sim, 8, matId, mouseX - 12, mouseY - 12, mouseX + 12, mouseY + 12);
+        }
+      }
+      if (keys['a']) M._pvfs_attract_particles(sim, mouseX, mouseY, params.brushSize, params.forceStrength);
+      if (keys['r']) M._pvfs_attract_particles(sim, mouseX, mouseY, params.brushSize, -params.forceStrength);
+      if (keys['x']) M._pvfs_vortex_sim(sim, mouseX, mouseY, params.brushSize, params.forceStrength);
+      if (keys['z']) M._pvfs_vortex_sim(sim, mouseX, mouseY, params.brushSize, -params.forceStrength);
+      if (keys['d']) M._pvfs_delete_particles(sim, mouseX, mouseY, params.brushSize);
+      if (keys['`']) M._pvfs_lock_particles(sim, mouseX, mouseY, params.brushSize);
+    }
+
+    function render() {
+      const n = M._pvfs_get_particle_count(sim);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0.024, 0.031, 0.04, 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+      const posPtr = M._pvfs_get_particle_positions(sim);
+      const matPtr = M._pvfs_get_particle_material_ids(sim);
+      const chargePtr = M._pvfs_get_particle_charges(sim);
+      const flashPtr = M._pvfs_get_particle_reaction_flash(sim);
+
+      // Optional viscoelastic spring mesh overlay
+      const springCount = params.showSprings ? M._pvfs_get_spring_count(sim) : 0;
+      if (springCount > 0 && n > 0) {
+        const idxPtr = M._pvfs_get_spring_indices(sim);
+        const idxArr = new Int32Array(M.HEAP32.buffer, idxPtr, springCount * 2);
+        const posAll = new Float32Array(M.HEAPF32.buffer, posPtr, n * 2);
+        const chgAll = new Float32Array(M.HEAPF32.buffer, chargePtr, n);
+        const drawSprings = Math.min(springCount, maxLineVerts >> 1);
+        for (let s = 0; s < drawSprings; s++) {
+          const a = idxArr[2 * s];
+          const b = idxArr[2 * s + 1];
+          linePosScratch[4 * s + 0] = posAll[2 * a + 0];
+          linePosScratch[4 * s + 1] = posAll[2 * a + 1];
+          linePosScratch[4 * s + 2] = posAll[2 * b + 0];
+          linePosScratch[4 * s + 3] = posAll[2 * b + 1];
+          const h = Math.min(chgAll[a], chgAll[b]);
+          lineHealthScratch[2 * s + 0] = h;
+          lineHealthScratch[2 * s + 1] = h;
+        }
+        gl.useProgram(lineProgram);
+        gl.uniform2f(lineLoc.res, viewW, viewH);
+        gl.bindVertexArray(lineVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, linePosBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, linePosScratch.subarray(0, drawSprings * 4));
+        gl.bindBuffer(gl.ARRAY_BUFFER, lineHealthBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineHealthScratch.subarray(0, drawSprings * 2));
+        gl.drawArrays(gl.LINES, 0, drawSprings * 2);
+        gl.bindVertexArray(null);
+      }
+
+      // Particles
+      gl.useProgram(program);
+      gl.uniform2f(loc.res, viewW, viewH);
+      const kr = M._pvfs_get_kernel_radius(sim);
+      gl.uniform1f(loc.ptSize, Math.max(3, kr * dpr * 0.48));
+      gl.bindVertexArray(vao);
+
+      for (let start = 0; start < n; start += batchSize) {
+        const len = Math.min(batchSize, n - start);
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(M.HEAPF32.buffer, posPtr + start * 8, len * 2));
+        gl.bindBuffer(gl.ARRAY_BUFFER, matBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(M.HEAPU8.buffer, matPtr + start, len));
+        gl.bindBuffer(gl.ARRAY_BUFFER, chargeBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(M.HEAPF32.buffer, chargePtr + start * 4, len));
+        gl.bindBuffer(gl.ARRAY_BUFFER, flashBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(M.HEAPU8.buffer, flashPtr + start, len));
+        gl.drawArrays(gl.POINTS, 0, len);
+      }
+      gl.bindVertexArray(null);
+
+      // Step simulation
+      const substeps = params.stepsPerFrame;
+      for (let s = 0; s < substeps; s++) {
+        applyTools(substeps);
+        M._pvfs_update_sim_before_collisions(sim, 1.0);
+        M._pvfs_update_sim_after_collisions(sim, 1.0);
+      }
+      for (const id in pointers) {
+        pointers[id].vx = 0;
+        pointers[id].vy = 0;
+      }
+
+      frames++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 500) {
+        fps = Math.round(frames * 1000 / (now - lastFpsTime));
+        frames = 0;
+        lastFpsTime = now;
+        const reacts = M._pvfs_get_reaction_count(sim);
+        const flips = M._pvfs_get_phase_transition_count(sim);
+        hud.textContent = `${fps} fps | ${n} particles | ${M._pvfs_get_spring_count(sim)} springs | ${reacts} reactions | ${flips} transitions`;
+      }
+
+      requestAnimationFrame(render);
+    }
+
+    M = await createPVFS();
+    loadPreset(params.preset);
+    requestAnimationFrame(render);
+  </script>
+</body>
+
+</html>

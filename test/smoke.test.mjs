@@ -499,5 +499,128 @@ const o5 = sim => new Float32Array(M.HEAPF32.buffer, M._pvfs_query_out(sim), 6)[
   M._pvfs_delete_sim(sim);
 }
 
+// 16. Particle chemistry: stoichiometry, phase flips (METAL -> SLUDGE/GAS, ACID -> WATER),
+//     inert GLASS immunity, and rising GAS free-surface evaporation.
+{
+  const sim = M._pvfs_new_sim(8000, 8, 8000, 2048);
+  M._pvfs_set_sim_size(sim, W, H, 0, 0, 1);
+  for (let i = 0; i < 6; i++) M._pvfs_add_material(sim, 1, 2, .25, .25);
+  M._pvfs_set_sim_gravity(sim, 0, .85);
+  M._pvfs_set_parameters(sim, 6.5, .08, .15, 2.0, 1.45, 1.05, .82, 1.25);
+  // 0: SLUDGE, 1: ACID, 2: WATER, 3: METAL, 4: GLASS, 5: GAS
+  M._pvfs_set_material_physics(sim, 0, 1.45, 1.0, .1);
+  M._pvfs_set_material_physics(sim, 1, 1.05, 1.0, .1);
+  M._pvfs_set_material_physics(sim, 2, 0.82, 1.0, .1);
+  M._pvfs_set_material_physics(sim, 3, 1.25, 1.0, .85);
+  M._pvfs_set_material_physics(sim, 4, 1.50, 1.0, 1.0);
+  M._pvfs_set_material_physics(sim, 5, 0.20, -0.5, .1);
+
+  M._pvfs_set_material_phase(sim, 1, 0, 0, 2, 1, 0);
+  M._pvfs_set_material_phase(sim, 3, 0, 0, 0, 1, .25);
+  M._pvfs_set_material_phase(sim, 5, .03, 1.5, -2, 0, 0);
+  M._pvfs_set_reaction(sim, 1, 3, .12, .75, 5, .35, .03);
+
+  const glassLeft = M._pvfs_add_solid_rect(sim, 4, 376, 360, 396, 496, .55, 1, 0);
+  const glassRight = M._pvfs_add_solid_rect(sim, 4, 624, 360, 644, 496, .55, 1, 0);
+  const glassN = glassLeft + glassRight;
+  const metalN = M._pvfs_add_solid_rect(sim, 3, 400, 440, 620, 496, .55, 1, 0);
+  const acidN = M._pvfs_add_particles(sim, 360, 1, 408, 385, 612, 438);
+  const initialTotal = glassN + metalN + acidN;
+
+  let sawReactions = false, sawFlash = false, sawGas = false;
+  for (let s = 0; s < 240; s++) {
+    M._pvfs_update_sim_before_collisions(sim, 1);
+    M._pvfs_update_sim_after_collisions(sim, 1);
+    if (M._pvfs_get_reaction_count(sim) > 0) sawReactions = true;
+    const flash = new Uint8Array(M.HEAPU8.buffer, M._pvfs_get_particle_reaction_flash(sim), count(sim));
+    if (!sawFlash && flash.some(f => f > 0)) sawFlash = true;
+    const mats = materials(sim);
+    if (!sawGas && mats.includes(5)) sawGas = true;
+  }
+
+  const mats = Array.from(materials(sim));
+  const chg = new Float32Array(M.HEAPF32.buffer, M._pvfs_get_particle_charges(sim), count(sim));
+  const sludgeAfter = mats.filter(m => m === 0).length;
+  const waterAfter = mats.filter(m => m === 2).length;
+  const metalAfter = mats.filter(m => m === 3).length;
+  const glassAfter = mats.filter(m => m === 4).length;
+  let glassIntact = true;
+  for (let i = 0; i < mats.length; i++) if (mats[i] === 4 && chg[i] !== 1) glassIntact = false;
+
+  check(sawReactions && sawFlash, 'chemistry: active reactions and reactionFlash triggered');
+  check(metalAfter < metalN && sludgeAfter > 0, `corrosion dissolved metal (${metalN} -> ${metalAfter}) into sludge (${sludgeAfter})`);
+  check(waterAfter > 0, `stoichiometry neutralized acid into water (${waterAfter})`);
+  check(sawGas && count(sim) < initialTotal, `gas bubbles nucleated and evaporated at free surface (${initialTotal} -> ${count(sim)})`);
+  check(glassAfter === glassN && glassIntact, `inert glass untouched (${glassAfter}/${glassN}, charge intact)`);
+  check(allFinite(sim) && M._pvfs_get_dropped_count(sim) === 0, 'chemistry sim stays finite with zero NaN drops');
+  M._pvfs_delete_sim(sim);
+}
+
+// 17. Viscoelastic springs: beam holds under load, corrodes & fractures without re-healing,
+//     and stays valid across particle deletion/compaction.
+{
+  const sim = M._pvfs_new_sim(4000, 6, 4000, 1024);
+  M._pvfs_set_sim_size(sim, W, H, 0, 0, 1);
+  for (let i = 0; i < 4; i++) M._pvfs_add_material(sim, 1, 2, .25, .25);
+  M._pvfs_set_sim_gravity(sim, 0, .6);
+  M._pvfs_set_parameters(sim, 6.0, .08, .15, 2.0, 1.4, 1.0, .8, 1.2);
+  M._pvfs_set_material_physics(sim, 3, 1.2, 1.0, .9);
+  M._pvfs_set_material_phase(sim, 3, 0, 0, 0, 1, .25);
+  M._pvfs_set_material_springs(sim, 3, .4, .08, .2, .35, 0.0);
+  M._pvfs_set_reaction(sim, 1, 3, .08, .4, -1, 0, 0);
+
+  M._pvfs_add_solid_rect(sim, 3, 400, 300, 760, 330, .55, 0, 1);
+  M._pvfs_lock_particles_of_material(sim, 410, 315, 32, 3);
+  M._pvfs_lock_particles_of_material(sim, 750, 315, 32, 3);
+  const initialSprings = M._pvfs_get_spring_count(sim);
+  check(initialSprings > 50, `spring bridge built (${initialSprings} springs)`);
+
+  // Settle dry bridge: springs stay intact.
+  for (let s = 0; s < 30; s++) { M._pvfs_update_sim_before_collisions(sim, 1); M._pvfs_update_sim_after_collisions(sim, 1); }
+  const drySprings = M._pvfs_get_spring_count(sim);
+  check(drySprings > 40, `dry bridge retains springs (${drySprings})`);
+
+  // Pour acid onto bridge center: springs sever and corroded region does not re-heal.
+  M._pvfs_add_particles(sim, 450, 1, 520, 270, 640, 315);
+  for (let s = 0; s < 120; s++) { M._pvfs_update_sim_before_collisions(sim, 1); M._pvfs_update_sim_after_collisions(sim, 1); }
+  const wetSprings = M._pvfs_get_spring_count(sim);
+  const scWet = wetSprings;
+  const idxWet = new Int32Array(M.HEAP32.buffer, M._pvfs_get_spring_indices(sim), scWet * 2);
+  const chgWet = new Float32Array(M.HEAPF32.buffer, M._pvfs_get_particle_charges(sim), count(sim));
+  let corrodedSpringFound = false;
+  for (let s = 0; s < scWet; s++) {
+    if (Math.min(chgWet[idxWet[2 * s]], chgWet[idxWet[2 * s + 1]]) < 0.35) corrodedSpringFound = true;
+  }
+  check(wetSprings < drySprings && !corrodedSpringFound, `acid corrosion fractured springs without re-healing (${drySprings} -> ${wetSprings})`);
+
+  // Delete a region and verify all surviving spring endpoints remain in bounds.
+  M._pvfs_delete_particles(sim, 450, 315, 40);
+  const sc = M._pvfs_get_spring_count(sim);
+  const idx = new Int32Array(M.HEAP32.buffer, M._pvfs_get_spring_indices(sim), sc * 2);
+  const pc = count(sim);
+  let valid = true;
+  for (let i = 0; i < idx.length; i++) if (idx[i] < 0 || idx[i] >= pc) valid = false;
+  check(valid && allFinite(sim), `spring indices valid after compaction (${sc} springs, ${pc} particles)`);
+  M._pvfs_delete_sim(sim);
+}
+
+// 18. New batched ops: ADD_SOLID_RECT, LOCK_MAT, SET_CHARGE.
+{
+  const OP = 32, OUT = 16;
+  const sim = newSim();
+  const ptr = M._pvfs_ops_buffer(sim, 3);
+  const buf = new Float32Array(M.HEAPF32.buffer, ptr, 3 * OP);
+  buf.fill(0);
+  buf.set([15, 2, 300, 300, 420, 340, .6, 0, 0], 0);       // PVFS_OP_ADD_SOLID_RECT
+  buf.set([8, 360, 320, 100, 2], OP);                      // PVFS_OP_LOCK_MAT
+  buf.set([14, 360, 320, 100, 2, .42], 2 * OP);            // PVFS_OP_SET_CHARGE
+  const ran = M._pvfs_run_ops(sim, 0, 3);
+  const added = buf[OUT];
+  const chg = new Float32Array(M.HEAPF32.buffer, M._pvfs_get_particle_charges(sim), count(sim));
+  check(ran === 3 && added > 0 && count(sim) === added, `batched ADD_SOLID_RECT spawned ${added} particles`);
+  check(chg.every(c => Math.abs(c - 0.42) < 1e-5), 'batched SET_CHARGE updated all spawned particles to 0.42');
+  M._pvfs_delete_sim(sim);
+}
+
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed');
 process.exit(failures ? 1 : 0);

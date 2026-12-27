@@ -48,17 +48,52 @@ inline bool anyTrue(i32x4 mask) {
 }
 
 namespace pvfs {
+static constexpr int kMaxMaterials = 16;
+static constexpr int8_t kMatKeep = -1;
+static constexpr int8_t kMatEvaporate = -2;
+
 struct Material {
   float particleMass;
   float restDensity;
   float stiffness;
   float stiffnessNear;
+
+  // Extended per-material physics, phase-transition, and viscoelastic spring parameters.
+  // Defaults preserve original multi-phase fluid behavior bit-for-bit.
+  float gravityScale = 1.0f;
+  float lockStiffness = 0.1f;
+  float decayRate = 0.0f;
+  float surfacePopDensity = 0.0f;
+  float depletedCharge = 1.0f;
+  float unlockCharge = 0.0f;
+  float springStiffness = 0.0f;
+  float springYield = 0.1f;
+  float springPlasticity = 0.3f;
+  float springBreakCharge = 0.35f;
+  float springFormRatio = 0.0f;
+  int8_t depletedMaterialId = kMatKeep;
+};
+
+struct ReactionRule {
+  float rate = 0.0f;
+  float stoich = 0.0f;
+  float gasChance = 0.0f;
+  float fizzImpulse = 0.0f;
+  int8_t gasMaterialId = kMatKeep;
+};
+
+struct Spring {
+  int a;
+  int b;
+  float restLength;
 };
 
 struct ParticleData {
   std::vector<f32x2> positions[2];
   std::vector<f32x2> velocities;
   std::vector<uint8_t> materialIds;
+  std::vector<float> charges;
+  std::vector<uint8_t> reactionFlash;
   std::vector<uint32_t> lockedBitset;
   std::vector<f32x2> lockedPositions;
   int readBufferId;
@@ -68,14 +103,21 @@ struct ParticleData {
 
   void resize(int size) {
     size = std::max(0, size);
+    int oldSize = positions[0].size();
     positions[0].resize(size);
     positions[1].resize(size);
     velocities.resize(size);
     materialIds.resize(size);
+    charges.resize(size, 1.0f);
+    reactionFlash.resize(size, 0);
     lockedBitset.resize((size + 31) / 32, 0U);
     if ((size & 31) != 0)
       lockedBitset.back() &= (1U << (size & 31)) - 1U;
     lockedPositions.resize(size);
+    if (size > oldSize) {
+      std::fill(charges.begin() + oldSize, charges.end(), 1.0f);
+      std::fill(reactionFlash.begin() + oldSize, reactionFlash.end(), (uint8_t)0);
+    }
   }
 
   inline bool isLocked(int i) const {
@@ -91,22 +133,32 @@ struct ParticleData {
   }
 
   // Removes every particle for which keep(i) is false, preserving order and keeping all
-  // per-particle arrays aligned. Returns the number of particles removed.
-  template <typename Keep> int compact(Keep keep) {
+  // per-particle arrays aligned. If `remap` is non-null, writes new index (or -1) per old index.
+  template <typename Keep> int compact(Keep keep, std::vector<int> *remap = nullptr) {
     auto &posA = positions[0];
     auto &posB = positions[1];
     int count = posA.size();
+    if (remap)
+      remap->resize(count);
     int writeIndex = 0;
 
     for (int i = 0; i < count; i++) {
-      if (!keep(i))
+      if (!keep(i)) {
+        if (remap)
+          (*remap)[i] = -1;
         continue;
+      }
+
+      if (remap)
+        (*remap)[i] = writeIndex;
 
       if (writeIndex != i) {
         posA[writeIndex] = posA[i];
         posB[writeIndex] = posB[i];
         velocities[writeIndex] = velocities[i];
         materialIds[writeIndex] = materialIds[i];
+        charges[writeIndex] = charges[i];
+        reactionFlash[writeIndex] = reactionFlash[i];
         lockedPositions[writeIndex] = lockedPositions[i];
         setLocked(writeIndex, isLocked(i));
       }
@@ -131,8 +183,8 @@ struct ParticleData {
   }
 
   // Drops any particle whose position (either buffer) or velocity is NaN or infinite.
-  int removeNonFinite() {
-    int removed = compact([&](int i) { return isFinite(i); });
+  int removeNonFinite(std::vector<int> *remap = nullptr) {
+    int removed = compact([&](int i) { return isFinite(i); }, remap);
     droppedCount += removed;
     return removed;
   }
@@ -196,7 +248,14 @@ struct Scratch {
   std::vector<int> localParticleIds;
   std::vector<float> localX, localY, localMass;
   std::vector<int> localMaterialIds;
+  std::vector<float> localCharge;
   std::vector<float> nbodyX, nbodyY, nbodyMass, nbodyAx, nbodyAy;
+  std::vector<float> chemDeltaCharge;
+  std::vector<float> chemDensity;
+  std::vector<int8_t> chemGasCandidate;
+  std::vector<float> chemGasChance;
+  std::vector<uint8_t> chemEvaporate;
+  std::vector<int> compactRemap;
 };
 
 struct Simulation {
@@ -231,12 +290,92 @@ struct Simulation {
   std::vector<uint16_t> gridCounts;
   std::vector<float> ops;
 
+  // Chemistry state (zero cost when hasChemistry is false).
+  ReactionRule reactions[kMaxMaterials * kMaxMaterials] = {};
+  uint32_t attackerMask = 0;
+  uint32_t targetMask = 0;
+  float flashDecay = 18.0f;
+  int lastReactionCount = 0;
+  int phaseTransitionCount = 0;
+  uint32_t rngState = 0x6D2B79F5U;
+  bool hasCustomGravity = false;
+  bool hasChemistry = false;
+
+  // Viscoelastic spring state (Clavet Alg. 4; zero cost when hasSprings is false).
+  std::vector<Spring> springs;
+  std::vector<int> springHead;
+  std::vector<int> springNext;
+  std::vector<int> springEndpointScratch;
+  bool hasSprings = false;
+  bool springIndexDirty = true;
+
   // Which position buffer the spatial hash currently describes, or -1 when stale.
   // Rebuilt every step; invalidated by anything that adds, removes or teleports particles.
   int hashedBufferId = -1;
 
   inline bool hashDescribes(int bufferId) const {
     return hashedBufferId == bufferId && spatialHash.nextParticleIds.size() >= particles.positions[bufferId].size();
+  }
+
+  inline float nextRandUnit() {
+    uint32_t x = rngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rngState = x;
+    return (float)(x & 0xFFFFFFU) * (1.0f / 16777216.0f);
+  }
+
+  inline void refreshFeatureFlags() {
+    hasCustomGravity = false;
+    hasSprings = !springs.empty();
+    hasChemistry = (attackerMask != 0U && targetMask != 0U);
+    for (const Material &m : materials) {
+      if (m.gravityScale != 1.0f)
+        hasCustomGravity = true;
+      if (m.springStiffness > 0.0f)
+        hasSprings = true;
+      if (m.decayRate > 0.0f || m.surfacePopDensity > 0.0f || m.depletedMaterialId != kMatKeep || m.unlockCharge > 0.0f)
+        hasChemistry = true;
+    }
+  }
+
+  inline void remapSpringsAfterCompact(const std::vector<int> &remap) {
+    if (springs.empty())
+      return;
+    size_t writeIdx = 0;
+    for (size_t i = 0; i < springs.size(); i++) {
+      Spring s = springs[i];
+      int na = (s.a >= 0 && s.a < (int)remap.size()) ? remap[s.a] : -1;
+      int nb = (s.b >= 0 && s.b < (int)remap.size()) ? remap[s.b] : -1;
+      if (na < 0 || nb < 0 || na == nb)
+        continue;
+      if (na > nb)
+        std::swap(na, nb);
+      s.a = na;
+      s.b = nb;
+      springs[writeIdx++] = s;
+    }
+    springs.resize(writeIdx);
+    springIndexDirty = true;
+  }
+
+  template <typename Keep> int compactParticles(Keep keep) {
+    if (springs.empty())
+      return particles.compact(keep);
+    int removed = particles.compact(keep, &scratch.compactRemap);
+    if (removed > 0)
+      remapSpringsAfterCompact(scratch.compactRemap);
+    return removed;
+  }
+
+  inline int removeNonFinite() {
+    if (springs.empty())
+      return particles.removeNonFinite();
+    int removed = particles.removeNonFinite(&scratch.compactRemap);
+    if (removed > 0)
+      remapSpringsAfterCompact(scratch.compactRemap);
+    return removed;
   }
 };
 

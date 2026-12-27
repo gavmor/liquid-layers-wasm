@@ -6,10 +6,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(PVFS_SOURCES
   src/pvfs.cpp
+  src/pvfs_chemistry.cpp
   src/pvfs_collision.cpp
   src/pvfs_interaction.cpp
   src/pvfs_query.cpp
   src/pvfs_ops.cpp
+  src/pvfs_springs.cpp
 )
 
 # Shared compile and link settings. Fast-math is kept for speed, but finite-math-only is
@@ -41,6 +43,7 @@ target_link_options(pvfs2d PRIVATE ${PVFS_LINK_OPTIONS}
 
 set(WEB_FILES
   index.html
+  corrosion.html
   canvas.html
   dat.gui.min.js
   lil-gui.esm.min.js

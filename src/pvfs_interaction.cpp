@@ -13,7 +13,7 @@ void pvfs_delete_particles(pvfs::Simulation *sim, float centerX, float centerY, 
   f32x2 center = {centerX, centerY};
   float radiusSq = radius * radius;
 
-  particles.compact([&](int i) { return !insideCircle(currPositions[i], center, radiusSq); });
+  sim->compactParticles([&](int i) { return !insideCircle(currPositions[i], center, radiusSq); });
 }
 
 void pvfs_delete_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId) {
@@ -24,7 +24,7 @@ void pvfs_delete_particles_of_material(pvfs::Simulation *sim, float centerX, flo
   f32x2 center = {centerX, centerY};
   float radiusSq = radius * radius;
 
-  particles.compact([&](int i) { return materialIds[i] != materialId || !insideCircle(currPositions[i], center, radiusSq); });
+  sim->compactParticles([&](int i) { return materialIds[i] != materialId || !insideCircle(currPositions[i], center, radiusSq); });
 }
 
 void pvfs_drag_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius, float velX, float velY) {
@@ -118,13 +118,15 @@ void pvfs_vortex_sim(pvfs::Simulation *sim, float centerX, float centerY, float 
   });
 }
 
-void pvfs_lock_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius) {
+void pvfs_lock_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId) {
   pvfs::ParticleData &particles = sim->particles;
   std::vector<f32x2> &readPos = particles.positions[particles.readBufferId];
   f32x2 center = {centerX, centerY};
   float radiusSq = radius * radius;
 
   pvfs::forEachParticleNear(sim, particles.readBufferId, centerX - radius, centerY - radius, centerX + radius, centerY + radius, [&](int i) {
+    if (materialId >= 0 && particles.materialIds[i] != materialId)
+      return;
     if (insideCircle(readPos[i], center, radiusSq) && !particles.isLocked(i)) {
       particles.setLocked(i, true);
       particles.lockedPositions[i] = readPos[i];
@@ -132,14 +134,41 @@ void pvfs_lock_particles(pvfs::Simulation *sim, float centerX, float centerY, fl
   });
 }
 
-void pvfs_unlock_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius) {
+void pvfs_unlock_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId) {
   pvfs::ParticleData &particles = sim->particles;
   std::vector<f32x2> &readPos = particles.positions[particles.readBufferId];
   f32x2 center = {centerX, centerY};
   float radiusSq = radius * radius;
 
   pvfs::forEachParticleNear(sim, particles.readBufferId, centerX - radius, centerY - radius, centerX + radius, centerY + radius, [&](int i) {
+    if (materialId >= 0 && particles.materialIds[i] != materialId)
+      return;
     if (insideCircle(readPos[i], center, radiusSq))
       particles.setLocked(i, false);
+  });
+}
+
+void pvfs_lock_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius) {
+  pvfs_lock_particles_of_material(sim, centerX, centerY, radius, -1);
+}
+
+void pvfs_unlock_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius) {
+  pvfs_unlock_particles_of_material(sim, centerX, centerY, radius, -1);
+}
+
+void pvfs_set_particle_charges(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId, float charge) {
+  if (!(radius > 0.0f) || !std::isfinite(radius) || !std::isfinite(charge))
+    return;
+  charge = std::clamp(charge, 0.0f, 1.0f);
+  pvfs::ParticleData &particles = sim->particles;
+  std::vector<f32x2> &readPos = particles.positions[particles.readBufferId];
+  f32x2 center = {centerX, centerY};
+  float radiusSq = radius * radius;
+
+  pvfs::forEachParticleNear(sim, particles.readBufferId, centerX - radius, centerY - radius, centerX + radius, centerY + radius, [&](int i) {
+    if (materialId >= 0 && particles.materialIds[i] != materialId)
+      return;
+    if (insideCircle(readPos[i], center, radiusSq))
+      particles.charges[i] = charge;
   });
 }

@@ -49,6 +49,12 @@ int pvfs_run_ops(pvfs::Simulation *sim, int firstOp, int opCount) {
     case PVFS_OP_UNLOCK:
       pvfs_unlock_particles(sim, p[0], p[1], p[2]);
       break;
+    case PVFS_OP_LOCK_MAT:
+      pvfs_lock_particles_of_material(sim, p[0], p[1], p[2], (int)p[3]);
+      break;
+    case PVFS_OP_UNLOCK_MAT:
+      pvfs_unlock_particles_of_material(sim, p[0], p[1], p[2], (int)p[3]);
+      break;
     case PVFS_OP_LINE:
       pvfs_collide_line_moving(sim, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], out);
       break;
@@ -60,6 +66,12 @@ int pvfs_run_ops(pvfs::Simulation *sim, int firstOp, int opCount) {
       break;
     case PVFS_OP_BOX:
       pvfs_collide_box_moving(sim, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], out);
+      break;
+    case PVFS_OP_SET_CHARGE:
+      pvfs_set_particle_charges(sim, p[0], p[1], p[2], (int)p[3], p[4]);
+      break;
+    case PVFS_OP_ADD_SOLID_RECT:
+      out[0] = pvfs_add_solid_rect(sim, (int)p[0], p[1], p[2], p[3], p[4], p[5], (int)p[6], (int)p[7]);
       break;
     case PVFS_OP_QUERY_CIRCLE:
       pvfs_query_circle(sim, p[0], p[1], p[2], (uint32_t)p[3], (uint32_t)p[4], out);
