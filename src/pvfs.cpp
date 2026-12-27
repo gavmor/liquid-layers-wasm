@@ -661,7 +661,6 @@ void pvfs_update_velocities(pvfs::Simulation *sim, float dt) {
     f32x4 lenSq = sq + __builtin_shufflevector(sq, sq, 1, 0, 3, 2); // per-particle x^2 + y^2 in both lanes
     f32x4 scale = lenSq > maxStepSq4 ? maxStep4 / __builtin_elementwise_sqrt(lenSq) : one4;
     delta *= scale;
-    pos = prev + delta;
 
     *(f32x4u *)&writePos[2 * i] = pos;
     if (customGrav) {
@@ -684,7 +683,6 @@ void pvfs_update_velocities(pvfs::Simulation *sim, float dt) {
     float lenSq = delta[0] * delta[0] + delta[1] * delta[1];
     if (lenSq > maxStepSq)
       delta *= maxStep / sqrtf(lenSq);
-    pos = readPos[i] + delta;
 
     writePos[i] = pos;
     float g = customGrav ? sim->materials[matIds[i]].gravityScale : 1.0f;
@@ -772,6 +770,22 @@ void pvfs_update_sim_before_collisions(pvfs::Simulation *sim, float dt) {
   pvfs_double_density_relaxation(sim, dt);
   if (sim->hasSprings)
     pvfs_step_springs(sim, dt);
+
+  // Limit unconstrained movement before colliders project particles out of solids.
+  // Collision corrections may exceed this limit; clipping them would undo them.
+  auto &particles = sim->particles;
+  auto &previous = particles.positions[particles.readBufferId];
+  auto &current = particles.positions[1 - particles.readBufferId];
+  const float maxStep = sim->maxStepKernels * sim->kernelRadius;
+  const float maxStepSq = maxStep * maxStep;
+  for (size_t i = 0; i < current.size(); ++i) {
+    f32x2 delta = current[i] - previous[i];
+    float lengthSq = delta[0] * delta[0] + delta[1] * delta[1];
+    if (lengthSq > maxStepSq)
+      current[i] = previous[i] + delta * (maxStep / sqrtf(lengthSq));
+  }
+  // Relaxation, springs, and the movement cap changed positions after the hash was built.
+  sim->hashedBufferId = -1;
 }
 
 void pvfs_update_sim_after_collisions(pvfs::Simulation *sim, float dt) {

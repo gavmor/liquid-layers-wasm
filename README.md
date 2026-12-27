@@ -21,7 +21,7 @@ The entire Release solver compiles to a **~50 KB `.wasm` binary** (with TypeScri
 - **Static & Moving 2-Way Colliders:** Line segments, circles, AABBs, and rotated boxes with tangential `grip` (drag/spin coupling) and exact 6-float reaction force readouts (`contact weight`, `impulse`, `mean velocity`, `penetration count`).
 - **Spatial Queries & Fill Grid:** Fast circle/rect aggregate queries (per-material counts, mass-weighted centroid/velocity, bounds, kinetic energy, nearest distance) and native WASM grid bucketing (`pvfs_fill_grid`).
 - **Batched Command Buffer (`pvfs_run_ops`):** Submit emitters, solid-lattice spawners, forces, moving colliders, and queries in a single flat `Float32Array` to eliminate JS↔WASM boundary overhead.
-- **Numerically Hardened:** Overlap-clamped pairwise push, spring overshoot clamping, configurable per-step travel cap (`pvfs_set_max_step`), non-finite particle compaction (`removeNonFinite`), and automated Node smoke + native ASan/UBSan suites.
+- **Numerically Hardened:** Overlap-clamped pairwise push, spring overshoot clamping, configurable unconstrained per-step travel cap (`pvfs_set_max_step`), non-finite particle compaction (`removeNonFinite`), and automated Node smoke + native ASan/UBSan suites. Collision corrections may exceed the travel cap to keep particles outside solids.
 
 ---
 

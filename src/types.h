@@ -278,8 +278,8 @@ struct Simulation {
   float gravX = 0.0f;
   float gravY = 0.0f;
 
-  // Largest distance a particle may travel in one step, in kernel radii. Bounds the
-  // velocity derived from position deltas so a hard push cannot run away to infinity.
+  // Largest unconstrained distance per step, in kernel radii. Collider corrections
+  // may exceed it; velocity derived from position deltas is capped independently.
   float maxStepKernels = 4.0f;
 
   // Upper bound on particle count enforced by the add calls; 0 means unlimited.

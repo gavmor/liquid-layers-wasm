@@ -28,6 +28,20 @@ const kr = sim => M._pvfs_get_kernel_radius(sim);
 const near2 = (a, b, tol) => Math.abs(a - b) <= tol;
 const o5 = sim => new Float32Array(M.HEAPF32.buffer, M._pvfs_query_out(sim), 6)[5];
 
+// A large collision correction must not be undone by the travel limiter.
+for (const n of [1, 2]) {
+  const sim = newSim();
+  M._pvfs_set_sim_gravity(sim, 0, 0);
+  M._pvfs_set_max_step(sim, 0.1);
+  M._pvfs_add_particles(sim, n, 0, 100, 100, 100, 100);
+  M._pvfs_update_sim_before_collisions(sim, 1);
+  M._pvfs_collide_particles_rect(sim, 90, 90, 110, 110);
+  M._pvfs_update_sim_after_collisions(sim, 1);
+  const pos = positions(sim);
+  check(Array.from({length:n}, (_, i) => !(pos[2*i] > 90 && pos[2*i] < 110 && pos[2*i+1] > 90 && pos[2*i+1] < 110)).every(Boolean), `collision correction survives travel limiter (${n} particles): ${Array.from(pos)}`);
+  M._pvfs_delete_sim(sim);
+}
+
 // 1. Baseline: settle a pool, nothing dropped.
 {
   const sim = newSim();
@@ -149,15 +163,16 @@ const o5 = sim => new Float32Array(M.HEAPF32.buffer, M._pvfs_query_out(sim), 6)[
   M._pvfs_delete_sim(sim);
 }
 
-// 8. Emitter overpressure: 40 particles per step into a 4px box for 400 steps. Old builds flung
-//    particles hundreds of px in one step; travel must stay under the cap and nothing may NaN.
+// 8. Emitter overpressure without colliders: unconstrained travel stays under the cap.
+//    Collision projections can exceed the cap when needed to leave a solid.
 {
   const sim = newSim();
   let worst = 0;
   for (let s = 0; s < 400; s++) {
     for (let m = 0; m < 4; m++) M._pvfs_add_particles(sim, 10, m, 638, 470, 642, 474);
     const before = positions(sim).slice();
-    step(sim, 1);
+    M._pvfs_update_sim_before_collisions(sim, 1);
+    M._pvfs_update_sim_after_collisions(sim, 1);
     const after = positions(sim);
     const n = Math.min(before.length, after.length) / 2;
     for (let i = 0; i < n; i++) worst = Math.max(worst, Math.hypot(after[i * 2] - before[i * 2], after[i * 2 + 1] - before[i * 2 + 1]));
