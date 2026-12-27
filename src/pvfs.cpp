@@ -423,13 +423,29 @@ void pvfs_double_density_relaxation(pvfs::Simulation *sim, float dt) {
   const float stiffness = sim->stiffness * baseStiffness;
   const float stiffnessNear = sim->stiffnessNear * baseStiffness;
 
+  // Materials with high lockStiffness (>= 0.5) act as rigid anchored solids; cells whose entire
+  // 3x3 neighborhood contains only rigidly locked particles cannot interact with any free fluid.
+  uint32_t rigidLockMask = 0U;
+  int matCount = std::min((int)sim->materials.size(), pvfs::kMaxMaterials);
+  for (int m = 0; m < matCount; m++) {
+    if (sim->materials[m].lockStiffness >= 0.5f)
+      rigidLockMask |= (1U << m);
+  }
+  const auto &materialIds = sim->particles.materialIds;
+
   for (int occId = 0; occId < numOccupiedCells; occId++) {
     int cellId = spatialHash.occupiedCellIds[occId];
     int head = spatialHash.headParticleIds[cellId];
     localParticleIds.clear();
 
+    bool allRigidLocked = rigidLockMask != 0U;
     while (head != -1) {
       localParticleIds.push_back(head);
+      if (allRigidLocked) {
+        uint8_t mid = materialIds[head];
+        if (!sim->particles.isLocked(head) || mid >= pvfs::kMaxMaterials || !((rigidLockMask >> mid) & 1U))
+          allRigidLocked = false;
+      }
       int next = spatialHash.nextParticleIds[head];
       head = next;
     }
@@ -457,11 +473,19 @@ void pvfs_double_density_relaxation(pvfs::Simulation *sim, float dt) {
 
         while (neighborHead != -1) {
           localParticleIds.push_back(neighborHead);
+          if (allRigidLocked) {
+            uint8_t mid = materialIds[neighborHead];
+            if (!sim->particles.isLocked(neighborHead) || mid >= pvfs::kMaxMaterials || !((rigidLockMask >> mid) & 1U))
+              allRigidLocked = false;
+          }
           int next = spatialHash.nextParticleIds[neighborHead];
           neighborHead = next;
         }
       }
     }
+
+    if (allRigidLocked)
+      continue;
 
     int totalCount = localParticleIds.size();
     localX.resize(totalCount);
