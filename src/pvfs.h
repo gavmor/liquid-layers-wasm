@@ -81,6 +81,12 @@ void pvfs_set_material_phase(pvfs::Simulation *sim, int materialId, float decayR
 EMSCRIPTEN_KEEPALIVE
 int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings);
 
+// Like pvfs_add_solid_rect, snapped onto a global triangular lattice anchored at (originX, originY)
+// over half-open [minX, maxX) x [minY, maxY) so abutting multi-material rects pack seamlessly with
+// zero seam cracks and zero duplicate boundary particles.
+EMSCRIPTEN_KEEPALIVE
+int pvfs_add_solid_rect_aligned(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings, float originX, float originY);
+
 EMSCRIPTEN_KEEPALIVE
 void pvfs_nbody(pvfs::Simulation *sim, float strength);
 

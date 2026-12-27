@@ -27,6 +27,23 @@ void pvfs_delete_particles_of_material(pvfs::Simulation *sim, float centerX, flo
   sim->compactParticles([&](int i) { return materialIds[i] != materialId || !insideCircle(currPositions[i], center, radiusSq); });
 }
 
+void pvfs_delete_particles_masked(pvfs::Simulation *sim, float centerX, float centerY, float radius, uint32_t materialMask) {
+  if (materialMask == 0U || !(radius > 0.0f) || !std::isfinite(radius))
+    return;
+  sim->hashedBufferId = -1;
+  pvfs::ParticleData &particles = sim->particles;
+  std::vector<f32x2> &currPositions = particles.positions[particles.readBufferId];
+  std::vector<uint8_t> &materialIds = particles.materialIds;
+  f32x2 center = {centerX, centerY};
+  float radiusSq = radius * radius;
+
+  sim->compactParticles([&](int i) {
+    uint8_t mid = materialIds[i];
+    bool matches = mid < pvfs::kMaxMaterials && (((materialMask >> mid) & 1U) != 0U);
+    return !matches || !insideCircle(currPositions[i], center, radiusSq);
+  });
+}
+
 void pvfs_drag_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius, float velX, float velY) {
   float radiusSq = radius * radius;
 

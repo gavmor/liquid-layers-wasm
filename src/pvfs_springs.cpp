@@ -83,13 +83,21 @@ int *pvfs_get_spring_indices(pvfs::Simulation *sim) {
   return sim->springEndpointScratch.data();
 }
 
-int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio) {
-  if (materialId < 0 || materialId >= (int)sim->materials.size() || !(sim->kernelRadius > 0.0f))
+int pvfs_build_springs_mask(pvfs::Simulation *sim, uint32_t materialMask, float maxDistRatio) {
+  if (materialMask == 0U || sim->materials.empty() || !(sim->kernelRadius > 0.0f))
     return 0;
   if (!std::isfinite(maxDistRatio) || !(maxDistRatio > 0.0f))
     return 0;
 
-  const pvfs::Material &mat = sim->materials[materialId];
+  int matCount = std::min((int)sim->materials.size(), pvfs::kMaxMaterials);
+  uint32_t validMask = 0U;
+  for (int m = 0; m < matCount; m++) {
+    if (((materialMask >> m) & 1U) != 0U)
+      validMask |= (1U << m);
+  }
+  if (validMask == 0U)
+    return 0;
+
   pvfs::ParticleData &particles = sim->particles;
   int readId = particles.readBufferId;
   const std::vector<f32x2> &pos = particles.positions[readId];
@@ -125,7 +133,10 @@ int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio
     int maxY = cy < hash.numCellsY - 1 ? cy + 1 : cy;
 
     for (int i = hash.headParticleIds[cellId]; i != -1; i = hash.nextParticleIds[i]) {
-      if (particles.materialIds[i] != materialId || particles.charges[i] <= mat.springBreakCharge)
+      uint8_t midI = particles.materialIds[i];
+      if (midI >= pvfs::kMaxMaterials || !((validMask >> midI) & 1U))
+        continue;
+      if (particles.charges[i] <= sim->materials[midI].springBreakCharge)
         continue;
       f32x2 pi = pos[i];
 
@@ -134,7 +145,10 @@ int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio
           for (int j = hash.headParticleIds[hash.getCellId(x, y)]; j != -1; j = hash.nextParticleIds[j]) {
             if (j <= i)
               continue;
-            if (particles.materialIds[j] != materialId || particles.charges[j] <= mat.springBreakCharge)
+            uint8_t midJ = particles.materialIds[j];
+            if (midJ >= pvfs::kMaxMaterials || !((validMask >> midJ) & 1U))
+              continue;
+            if (particles.charges[j] <= sim->materials[midJ].springBreakCharge)
               continue;
             f32x2 diff = pos[j] - pi;
             float r2 = diff[0] * diff[0] + diff[1] * diff[1];
@@ -151,6 +165,12 @@ int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio
 
   sim->refreshFeatureFlags();
   return added;
+}
+
+int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio) {
+  if (materialId < 0 || materialId >= (int)sim->materials.size() || materialId >= pvfs::kMaxMaterials)
+    return 0;
+  return pvfs_build_springs_mask(sim, 1U << materialId, maxDistRatio);
 }
 
 void pvfs_step_springs(pvfs::Simulation *sim, float dt) {
@@ -236,6 +256,8 @@ void pvfs_step_springs(pvfs::Simulation *sim, float dt) {
   }
 
   // 2. Plasticity, corrosion fracture, and Clavet Alg. 3 spring displacement pass.
+  //    Cross-material bonds use the limiting stiffness/yield and snap if either endpoint
+  //    falls below its own breakCharge or transitions to a non-spring material.
   const float dtSq = dt * dt;
   size_t writeIdx = 0;
   bool anyRemoved = false;
@@ -249,22 +271,29 @@ void pvfs_step_springs(pvfs::Simulation *sim, float dt) {
 
     uint8_t matA = particles.materialIds[s.a];
     uint8_t matB = particles.materialIds[s.b];
-    if (matA != matB || matA >= sim->materials.size()) {
+    if (matA >= sim->materials.size() || matB >= sim->materials.size()) {
       anyRemoved = true;
       continue;
     }
 
-    const pvfs::Material &mat = sim->materials[matA];
-    if (!(mat.springStiffness > 0.0f)) {
+    const pvfs::Material &mA = sim->materials[matA];
+    const pvfs::Material &mB = sim->materials[matB];
+    float kBase = std::min(mA.springStiffness, mB.springStiffness);
+    if (!(kBase > 0.0f)) {
       anyRemoved = true;
       continue;
     }
 
-    float minCharge = std::min(particles.charges[s.a], particles.charges[s.b]);
-    if (minCharge < mat.springBreakCharge) {
+    float chargeA = particles.charges[s.a];
+    float chargeB = particles.charges[s.b];
+    if (chargeA < mA.springBreakCharge || chargeB < mB.springBreakCharge) {
       anyRemoved = true;
       continue;
     }
+
+    float minCharge = std::min(chargeA, chargeB);
+    float yieldRatio = std::min(mA.springYield, mB.springYield);
+    float plasticity = std::max(mA.springPlasticity, mB.springPlasticity);
 
     f32x2 diff = writePos[s.b] - writePos[s.a];
     float r2 = diff[0] * diff[0] + diff[1] * diff[1];
@@ -276,16 +305,16 @@ void pvfs_step_springs(pvfs::Simulation *sim, float dt) {
     float r = sqrtf(r2);
     if (r > 1e-6f) {
       // Lower plastic yield threshold as corrosion weakens the bond (visibly sags before snapping).
-      float d = mat.springYield * minCharge * s.restLength;
+      float d = yieldRatio * minCharge * s.restLength;
       if (r > s.restLength + d) {
-        s.restLength += dt * mat.springPlasticity * (r - s.restLength - d);
+        s.restLength += dt * plasticity * (r - s.restLength - d);
       } else if (r < s.restLength - d) {
-        s.restLength -= dt * mat.springPlasticity * (s.restLength - d - r);
+        s.restLength -= dt * plasticity * (s.restLength - d - r);
       }
       s.restLength = std::clamp(s.restLength, minRest, h);
 
       // Soften effective stiffness by minCharge; clamp displacement to prevent overshoot.
-      float kEff = mat.springStiffness * minCharge;
+      float kEff = kBase * minCharge;
       float weight = std::max(0.0f, 1.0f - s.restLength / h);
       float err = s.restLength - r;
       float maxStep = 0.45f * fabsf(err);
