@@ -1,4 +1,4 @@
-.PHONY: build test sanitizer serve clean
+.PHONY: build dist test sanitizer serve clean
 
 BUILD_DIR := build/Release
 SANITIZER_BIN := build/pvfs_sanitizer
@@ -6,6 +6,11 @@ SANITIZER_BIN := build/pvfs_sanitizer
 build:
 	emcmake cmake -S . -B $(BUILD_DIR) -DCMAKE_BUILD_TYPE=Release
 	cmake --build $(BUILD_DIR) -j
+
+dist: build
+	@mkdir -p dist
+	cp $(BUILD_DIR)/pvfs2d_single.js dist/pvfs2d.js
+	cp $(BUILD_DIR)/pvfs2d_single.d.ts dist/pvfs2d.d.ts
 
 test: build
 	node test/smoke.test.mjs
