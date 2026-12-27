@@ -21,16 +21,21 @@ enum PvfsOp {
   PVFS_OP_VORTEX = 3,  // x, y, radius, strength
   PVFS_OP_DRAG = 4,    // x, y, radius, vx, vy
   PVFS_OP_DELETE = 5,  // x, y, radius, material (-1 = any)
-  PVFS_OP_LOCK = 6,    // x, y, radius
-  PVFS_OP_UNLOCK = 7,  // x, y, radius
+  PVFS_OP_LOCK = 6,           // x, y, radius
+  PVFS_OP_UNLOCK = 7,         // x, y, radius
+  PVFS_OP_LOCK_MAT = 8,       // x, y, radius, material (-1 = any)
+  PVFS_OP_UNLOCK_MAT = 9,     // x, y, radius, material (-1 = any)
   // colliders (write buffer)
-  PVFS_OP_LINE = 10,   // x0, y0, x1, y1, thickness, vx, vy, omega, grip
-  PVFS_OP_CIRCLE = 11, // cx, cy, radius, vx, vy, omega, grip
-  PVFS_OP_RECT = 12,   // minX, minY, maxX, maxY, vx, vy, grip
-  PVFS_OP_BOX = 13,    // cx, cy, halfW, halfH, angle, vx, vy, omega, grip
+  PVFS_OP_LINE = 10,          // x0, y0, x1, y1, thickness, vx, vy, omega, grip
+  PVFS_OP_CIRCLE = 11,        // cx, cy, radius, vx, vy, omega, grip
+  PVFS_OP_RECT = 12,          // minX, minY, maxX, maxY, vx, vy, grip
+  PVFS_OP_BOX = 13,           // cx, cy, halfW, halfH, angle, vx, vy, omega, grip
+  // chemistry & solid spawners (read buffer)
+  PVFS_OP_SET_CHARGE = 14,    // x, y, radius, material (-1 = any), charge
+  PVFS_OP_ADD_SOLID_RECT = 15,// material, minX, minY, maxX, maxY, spacingRatio, locked, buildSprings
   // queries (read buffer)
-  PVFS_OP_QUERY_CIRCLE = 20, // x, y, radius, materialMask, fieldMask
-  PVFS_OP_QUERY_RECT = 21,   // minX, minY, maxX, maxY, materialMask, fieldMask
+  PVFS_OP_QUERY_CIRCLE = 20,  // x, y, radius, materialMask, fieldMask
+  PVFS_OP_QUERY_RECT = 21,    // minX, minY, maxX, maxY, materialMask, fieldMask
 };
 
 extern "C" {

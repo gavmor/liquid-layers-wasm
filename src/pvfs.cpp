@@ -1,8 +1,10 @@
 #include "pvfs.h"
+#include "pvfs_chemistry.h"
 #include "pvfs_collision.h"
 #include "pvfs_interaction.h"
-#include "pvfs_query.h"
 #include "pvfs_ops.h"
+#include "pvfs_query.h"
+#include "pvfs_springs.h"
 
 pvfs::Simulation *pvfs_new_sim(int reserveParticleCount, int reserveMaterialCount, int reserveCellCount, int reserveLocalCount) {
   reserveParticleCount = std::max(0, reserveParticleCount);
@@ -18,6 +20,8 @@ pvfs::Simulation *pvfs_new_sim(int reserveParticleCount, int reserveMaterialCoun
   particles.positions[1].reserve(reserveParticleCount);
   particles.velocities.reserve(reserveParticleCount);
   particles.materialIds.reserve(reserveParticleCount);
+  particles.charges.reserve(reserveParticleCount);
+  particles.reactionFlash.reserve(reserveParticleCount);
   particles.lockedPositions.reserve(reserveParticleCount);
   particles.readBufferId = 0;
 
@@ -35,6 +39,7 @@ pvfs::Simulation *pvfs_new_sim(int reserveParticleCount, int reserveMaterialCoun
   scratch.localY.reserve(reserveLocalCount);
   scratch.localMass.reserve(reserveLocalCount);
   scratch.localMaterialIds.reserve(reserveLocalCount);
+  scratch.localCharge.reserve(reserveLocalCount);
 
   return simulation;
 }
@@ -139,6 +144,8 @@ int pvfs_add_particles_vel(pvfs::Simulation *sim, int particleCount, int materia
     currPositions[start + i] = pos;
     prevPositions[start + i] = pos;
     materialIds[start + i] = materialId;
+    particles.charges[start + i] = 1.0f;
+    particles.reactionFlash[start + i] = 0;
     velocities[start + i] = vel + jitter * ((f32x2){unitRandom(), unitRandom()} * 2.0f - 1.0f);
     particles.setLocked(start + i, false);
   }
@@ -148,6 +155,64 @@ int pvfs_add_particles_vel(pvfs::Simulation *sim, int particleCount, int materia
 
 int pvfs_add_particles(pvfs::Simulation *sim, int particleCount, int materialId, float minX, float minY, float maxX, float maxY) {
   return pvfs_add_particles_vel(sim, particleCount, materialId, minX, minY, maxX, maxY, 0.0f, 0.0f, 0.0f);
+}
+
+int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings) {
+  if (sim->materials.empty() || !(sim->kernelRadius > 0.0f) || !(spacingRatio > 0.0f) || !std::isfinite(spacingRatio))
+    return 0;
+  if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY))
+    return 0;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+
+  materialId = std::max(0, std::min(materialId, (int)sim->materials.size() - 1));
+  float dx = std::max(1e-2f, spacingRatio * sim->kernelRadius);
+  float dy = dx * 0.8660254f; // triangular lattice for 2D structural rigidity
+
+  std::vector<f32x2> pts;
+  int row = 0;
+  for (float y = minY; y <= maxY + 1e-3f; y += dy, row++) {
+    float xOffset = (row & 1) ? 0.5f * dx : 0.0f;
+    for (float x = minX + xOffset; x <= maxX + 1e-3f; x += dx) {
+      pts.push_back((f32x2){x, y});
+    }
+  }
+
+  int count = (int)pts.size();
+  pvfs::ParticleData &particles = sim->particles;
+  int start = particles.positions[particles.readBufferId].size();
+  if (sim->maxParticles > 0)
+    count = std::min(count, sim->maxParticles - start);
+  if (count <= 0)
+    return 0;
+
+  sim->hashedBufferId = -1;
+  particles.resize(start + count);
+  std::vector<f32x2> &currPositions = particles.positions[particles.readBufferId];
+  std::vector<f32x2> &prevPositions = particles.positions[1 - particles.readBufferId];
+
+  for (int i = 0; i < count; i++) {
+    int idx = start + i;
+    currPositions[idx] = pts[i];
+    prevPositions[idx] = pts[i];
+    particles.velocities[idx] = (f32x2){0.0f, 0.0f};
+    particles.materialIds[idx] = (uint8_t)materialId;
+    particles.charges[idx] = 1.0f;
+    particles.reactionFlash[idx] = 0;
+    if (locked) {
+      particles.setLocked(idx, true);
+      particles.lockedPositions[idx] = pts[i];
+    } else {
+      particles.setLocked(idx, false);
+    }
+  }
+
+  if (buildSprings)
+    pvfs_build_springs(sim, materialId, std::min(0.95f, spacingRatio * 1.35f));
+
+  return count;
 }
 
 void pvfs_set_max_particles(pvfs::Simulation *sim, int maxParticles) {
@@ -582,6 +647,9 @@ void pvfs_update_velocities(pvfs::Simulation *sim, float dt) {
   const f32x4 maxStep4 = {maxStep, maxStep, maxStep, maxStep};
   const f32x4 one4 = {1, 1, 1, 1};
 
+  const bool customGrav = sim->hasCustomGravity;
+  const std::vector<uint8_t> &matIds = particles.materialIds;
+
   for (int i = 0; i < doubleCount; i++) {
     f32x4 pos = *(const f32x4u *)&writePos[2 * i];
     f32x4 posClamp = pmin(pmax(pos, boundMin4), boundMax4);
@@ -593,10 +661,16 @@ void pvfs_update_velocities(pvfs::Simulation *sim, float dt) {
     f32x4 lenSq = sq + __builtin_shufflevector(sq, sq, 1, 0, 3, 2); // per-particle x^2 + y^2 in both lanes
     f32x4 scale = lenSq > maxStepSq4 ? maxStep4 / __builtin_elementwise_sqrt(lenSq) : one4;
     delta *= scale;
-    pos = prev + delta;
 
     *(f32x4u *)&writePos[2 * i] = pos;
-    *(f32x4u *)&velocities[2 * i] = delta / dt + gravity_dt4;
+    if (customGrav) {
+      float g0 = sim->materials[matIds[2 * i]].gravityScale;
+      float g1 = sim->materials[matIds[2 * i + 1]].gravityScale;
+      f32x4 gScale = {g0, g0, g1, g1};
+      *(f32x4u *)&velocities[2 * i] = delta / dt + gravity_dt4 * gScale;
+    } else {
+      *(f32x4u *)&velocities[2 * i] = delta / dt + gravity_dt4;
+    }
   }
 
   if (readPos.size() % 2 == 1) {
@@ -609,10 +683,10 @@ void pvfs_update_velocities(pvfs::Simulation *sim, float dt) {
     float lenSq = delta[0] * delta[0] + delta[1] * delta[1];
     if (lenSq > maxStepSq)
       delta *= maxStep / sqrtf(lenSq);
-    pos = readPos[i] + delta;
 
     writePos[i] = pos;
-    velocities[i] = delta / dt + gravity_dt;
+    float g = customGrav ? sim->materials[matIds[i]].gravityScale : 1.0f;
+    velocities[i] = delta / dt + gravity_dt * g;
   }
 }
 
@@ -678,7 +752,9 @@ void pvfs_apply_position_locks(pvfs::Simulation *sim) {
       mask &= mask - 1U;
       int particleId = 32 * i + j;
       if (particleId < count) {
-        writePos[particleId] += 0.1f * (lockPos[particleId] - writePos[particleId]);
+        uint8_t mid = particles.materialIds[particleId];
+        float pull = (mid < sim->materials.size() ? sim->materials[mid].lockStiffness : 0.1f) * particles.charges[particleId];
+        writePos[particleId] += pull * (lockPos[particleId] - writePos[particleId]);
       }
     }
   }
@@ -686,10 +762,30 @@ void pvfs_apply_position_locks(pvfs::Simulation *sim) {
 
 void pvfs_update_sim_before_collisions(pvfs::Simulation *sim, float dt) {
   pvfs_advance_particles(sim, dt);
-  if (sim->particles.removeNonFinite())
+  if (sim->removeNonFinite())
     sim->hashedBufferId = -1;
   pvfs_update_hash(sim);
+  if (sim->hasChemistry)
+    pvfs_step_chemistry(sim, dt);
   pvfs_double_density_relaxation(sim, dt);
+  if (sim->hasSprings)
+    pvfs_step_springs(sim, dt);
+
+  // Limit unconstrained movement before colliders project particles out of solids.
+  // Collision corrections may exceed this limit; clipping them would undo them.
+  auto &particles = sim->particles;
+  auto &previous = particles.positions[particles.readBufferId];
+  auto &current = particles.positions[1 - particles.readBufferId];
+  const float maxStep = sim->maxStepKernels * sim->kernelRadius;
+  const float maxStepSq = maxStep * maxStep;
+  for (size_t i = 0; i < current.size(); ++i) {
+    f32x2 delta = current[i] - previous[i];
+    float lengthSq = delta[0] * delta[0] + delta[1] * delta[1];
+    if (lengthSq > maxStepSq)
+      current[i] = previous[i] + delta * (maxStep / sqrtf(lengthSq));
+  }
+  // Relaxation, springs, and the movement cap changed positions after the hash was built.
+  sim->hashedBufferId = -1;
 }
 
 void pvfs_update_sim_after_collisions(pvfs::Simulation *sim, float dt) {
@@ -709,6 +805,14 @@ float *pvfs_get_particle_positions(pvfs::Simulation *sim) {
 uint8_t *pvfs_get_particle_material_ids(pvfs::Simulation *sim) {
   pvfs::ParticleData &particles = sim->particles;
   return particles.materialIds.data();
+}
+
+float *pvfs_get_particle_charges(pvfs::Simulation *sim) {
+  return sim->particles.charges.data();
+}
+
+uint8_t *pvfs_get_particle_reaction_flash(pvfs::Simulation *sim) {
+  return sim->particles.reactionFlash.data();
 }
 
 int pvfs_get_particle_count(pvfs::Simulation *sim) {
@@ -746,6 +850,33 @@ void pvfs_set_parameters(pvfs::Simulation *sim, float sameSurfaceTension, float 
   for (int i = 0; i < count; i++) {
     sim->materials[i].particleMass = safeMass(masses[i]);
   }
+}
+
+void pvfs_set_material_physics(pvfs::Simulation *sim, int materialId, float particleMass, float gravityScale, float lockStiffness) {
+  if (materialId < 0 || materialId >= (int)sim->materials.size())
+    return;
+  pvfs::Material &m = sim->materials[materialId];
+  m.particleMass = safeMass(particleMass);
+  m.gravityScale = std::isfinite(gravityScale) ? gravityScale : 1.0f;
+  m.lockStiffness = std::isfinite(lockStiffness) ? std::clamp(lockStiffness, 0.0f, 1.0f) : 0.1f;
+  sim->refreshFeatureFlags();
+}
+
+void pvfs_set_material_phase(pvfs::Simulation *sim, int materialId, float decayRate, float surfacePopDensity, int depletedMaterialId, float depletedCharge, float unlockCharge) {
+  if (materialId < 0 || materialId >= (int)sim->materials.size())
+    return;
+  pvfs::Material &m = sim->materials[materialId];
+  m.decayRate = std::isfinite(decayRate) ? std::max(0.0f, decayRate) : 0.0f;
+  m.surfacePopDensity = std::isfinite(surfacePopDensity) ? std::max(0.0f, surfacePopDensity) : 0.0f;
+  if (depletedMaterialId == pvfs::kMatEvaporate || depletedMaterialId == pvfs::kMatKeep)
+    m.depletedMaterialId = (int8_t)depletedMaterialId;
+  else if (depletedMaterialId >= 0 && depletedMaterialId < pvfs::kMaxMaterials)
+    m.depletedMaterialId = (int8_t)depletedMaterialId;
+  else
+    m.depletedMaterialId = pvfs::kMatKeep;
+  m.depletedCharge = std::isfinite(depletedCharge) ? std::clamp(depletedCharge, 0.0f, 1.0f) : 1.0f;
+  m.unlockCharge = std::isfinite(unlockCharge) ? std::clamp(unlockCharge, 0.0f, 1.0f) : 0.0f;
+  sim->refreshFeatureFlags();
 }
 
 void pvfs_set_max_step(pvfs::Simulation *sim, float kernelMultiples) {

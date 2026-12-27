@@ -4,10 +4,12 @@
 #include <limits>
 
 #include "../src/pvfs.h"
+#include "../src/pvfs_chemistry.h"
 #include "../src/pvfs_collision.h"
 #include "../src/pvfs_interaction.h"
 #include "../src/pvfs_ops.h"
 #include "../src/pvfs_query.h"
+#include "../src/pvfs_springs.h"
 
 static void step(pvfs::Simulation *sim, float dt = 1.0f) {
   pvfs_update_sim_before_collisions(sim, dt);
@@ -107,6 +109,55 @@ int main() {
   pvfs_run_ops(sim2, 0, 1);
   step(sim2);
   assert(pvfs_check_finite(sim2) == -1);
+
+  // 9. Chemistry, gas evaporation, viscoelastic springs, and compaction-safe spring remapping.
+  pvfs::Simulation *chem = pvfs_new_sim(4096, 8, 4096, 512);
+  pvfs_set_sim_size(chem, 640.0f, 480.0f, 0.0f, 0.0f, 1);
+  for (int m = 0; m < 6; m++)
+    pvfs_add_material(chem, 1.0f, 2.0f, 0.25f, 0.25f);
+  pvfs_set_sim_gravity(chem, 0.0f, 0.85f);
+  pvfs_set_parameters(chem, 6.5f, 0.08f, 0.15f, 2.0f, 1.5f, 1.0f, 0.8f, 1.2f);
+  // 0: SLUDGE, 1: ACID, 2: WATER, 3: METAL (springy), 4: GLASS (inert), 5: GAS (evaporates)
+  pvfs_set_material_physics(chem, 0, 1.5f, 1.0f, 0.1f);
+  pvfs_set_material_physics(chem, 1, 1.0f, 1.0f, 0.1f);
+  pvfs_set_material_physics(chem, 2, 0.8f, 1.0f, 0.1f);
+  pvfs_set_material_physics(chem, 3, 1.2f, 1.0f, 0.8f);
+  pvfs_set_material_physics(chem, 4, 1.4f, 1.0f, 1.0f);
+  pvfs_set_material_physics(chem, 5, 0.2f, -0.5f, 0.1f);
+
+  pvfs_set_material_phase(chem, 1, 0.0f, 0.0f, 2, 1.0f, 0.0f);
+  pvfs_set_material_phase(chem, 3, 0.0f, 0.0f, 0, 1.0f, 0.25f);
+  pvfs_set_material_phase(chem, 5, 0.05f, 2.0f, -2, 0.0f, 0.0f);
+  pvfs_set_material_springs(chem, 3, 0.35f, 0.1f, 0.25f, 0.35f, 0.0f);
+  pvfs_set_reaction(chem, 1, 3, 0.08f, 0.6f, 5, 0.35f, 0.04f);
+
+  int glassCount = pvfs_add_solid_rect(chem, 4, 120, 260, 160, 320, 0.55f, 1, 0);
+  int metalCount = pvfs_add_solid_rect(chem, 3, 165, 260, 420, 295, 0.55f, 0, 1);
+  assert(glassCount > 0 && metalCount > 0);
+  assert(pvfs_get_spring_count(chem) > 0);
+  pvfs_lock_particles_of_material(chem, 175, 275, 30, 3);
+  pvfs_lock_particles_of_material(chem, 410, 275, 30, 3);
+  pvfs_add_particles(chem, 400, 1, 240, 220, 340, 265);
+
+  for (int s = 0; s < 120; s++) {
+    step(chem);
+    if (s == 30) {
+      // Force compaction while springs are active (tests spring index remapping under ASan).
+      pvfs_delete_particles(chem, 130, 280, 18);
+      int sc = pvfs_get_spring_count(chem);
+      int *idx = pvfs_get_spring_indices(chem);
+      int pc = pvfs_get_particle_count(chem);
+      for (int k = 0; k < sc * 2; k++)
+        assert(idx[k] >= 0 && idx[k] < pc);
+    }
+    if (s == 60 && pvfs_get_particle_count(chem) > 10) {
+      // Inject a NaN particle while springs are active to test removeNonFinite spring remap.
+      pvfs_get_particle_positions(chem)[4] = std::numeric_limits<float>::quiet_NaN();
+    }
+  }
+  assert(pvfs_check_finite(chem) == -1);
+  assert(pvfs_get_phase_transition_count(chem) > 0);
+  pvfs_delete_sim(chem);
 
   pvfs_delete_sim(sim2);
   pvfs_delete_sim(sim);

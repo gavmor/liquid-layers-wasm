@@ -26,4 +26,14 @@ void pvfs_lock_particles(pvfs::Simulation *sim, float centerX, float centerY, fl
 
 EMSCRIPTEN_KEEPALIVE
 void pvfs_unlock_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius);
+
+EMSCRIPTEN_KEEPALIVE
+void pvfs_lock_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId);
+
+EMSCRIPTEN_KEEPALIVE
+void pvfs_unlock_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId);
+
+// Sets particle charge in [0, 1] inside the circle (materialId < 0 matches all materials).
+EMSCRIPTEN_KEEPALIVE
+void pvfs_set_particle_charges(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId, float charge);
 }
