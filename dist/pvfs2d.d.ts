@@ -19,6 +19,7 @@ interface WasmModule {
   _pvfs_add_particles(_0: number, _1: number, _2: number, _3: number, _4: number, _5: number, _6: number): number;
   _pvfs_add_solid_rect(_0: number, _1: number, _2: number, _3: number, _4: number, _5: number, _6: number, _7: number, _8: number): number;
   _pvfs_build_springs(_0: number, _1: number, _2: number): number;
+  _pvfs_add_solid_rect_aligned(_0: number, _1: number, _2: number, _3: number, _4: number, _5: number, _6: number, _7: number, _8: number, _9: number, _10: number): number;
   _pvfs_set_max_particles(_0: number, _1: number): void;
   _pvfs_update_sim_before_collisions(_0: number, _1: number): void;
   _pvfs_step_chemistry(_0: number, _1: number): void;
@@ -56,6 +57,7 @@ interface WasmModule {
   _pvfs_collide_box_moving(_0: number, _1: number, _2: number, _3: number, _4: number, _5: number, _6: number, _7: number, _8: number, _9: number, _10: number): number;
   _pvfs_delete_particles(_0: number, _1: number, _2: number, _3: number): void;
   _pvfs_delete_particles_of_material(_0: number, _1: number, _2: number, _3: number, _4: number): void;
+  _pvfs_delete_particles_masked(_0: number, _1: number, _2: number, _3: number, _4: number): void;
   _pvfs_drag_particles(_0: number, _1: number, _2: number, _3: number, _4: number, _5: number): void;
   _pvfs_attract_particles(_0: number, _1: number, _2: number, _3: number, _4: number): void;
   _pvfs_rotate_sim(_0: number, _1: number): void;
@@ -75,6 +77,7 @@ interface WasmModule {
   _pvfs_clear_springs(_0: number): void;
   _pvfs_get_spring_count(_0: number): number;
   _pvfs_get_spring_indices(_0: number): number;
+  _pvfs_build_springs_mask(_0: number, _1: number, _2: number): number;
 }
 
 export type MainModule = WasmModule & typeof RuntimeExports;

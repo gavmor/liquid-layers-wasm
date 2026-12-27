@@ -69,8 +69,12 @@ void pvfs_set_sim_size(pvfs::Simulation *sim, float width, float height, float m
     }
   }
 
-  sim->gravX = 0.0f;
-  sim->gravY = 0.005f * sim->kernelRadius;
+  if (firstTime) {
+    sim->gravUnitX = 0.0f;
+    sim->gravUnitY = 1.0f;
+  }
+  sim->gravX = 0.005f * sim->gravUnitX * sim->kernelRadius;
+  sim->gravY = 0.005f * sim->gravUnitY * sim->kernelRadius;
 
   int numCellsX = (int)ceilf(width / sim->kernelRadius) + 1;
   int numCellsY = (int)ceilf(height / sim->kernelRadius) + 1;
@@ -91,7 +95,9 @@ void pvfs_move_sim(pvfs::Simulation *sim, float moveX, float moveY) {
   sim->hashedBufferId = -1;
   pvfs::ParticleData &particles = sim->particles;
   std::vector<f32x2> &currPositions = particles.positions[particles.readBufferId];
+  std::vector<f32x2> &lockedPositions = particles.lockedPositions;
   f32x4 move4 = (f32x4){moveX, moveY, moveX, moveY};
+  f32x2 move2 = (f32x2){moveX, moveY};
 
   int doubleCount = currPositions.size() / 2;
   for (int i = 0; i < doubleCount; i++) {
@@ -99,7 +105,13 @@ void pvfs_move_sim(pvfs::Simulation *sim, float moveX, float moveY) {
     *(f32x4u *)&currPositions[2 * i] = pos + move4;
   }
   if (currPositions.size() % 2 == 1) {
-    currPositions.back() += (f32x2){moveX, moveY};
+    currPositions.back() += move2;
+  }
+
+  int lockedCount = (int)lockedPositions.size();
+  for (int i = 0; i < lockedCount; i++) {
+    if (particles.isLocked(i))
+      lockedPositions[i] += move2;
   }
 }
 
@@ -157,29 +169,7 @@ int pvfs_add_particles(pvfs::Simulation *sim, int particleCount, int materialId,
   return pvfs_add_particles_vel(sim, particleCount, materialId, minX, minY, maxX, maxY, 0.0f, 0.0f, 0.0f);
 }
 
-int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings) {
-  if (sim->materials.empty() || !(sim->kernelRadius > 0.0f) || !(spacingRatio > 0.0f) || !std::isfinite(spacingRatio))
-    return 0;
-  if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY))
-    return 0;
-  if (minX > maxX)
-    std::swap(minX, maxX);
-  if (minY > maxY)
-    std::swap(minY, maxY);
-
-  materialId = std::max(0, std::min(materialId, (int)sim->materials.size() - 1));
-  float dx = std::max(1e-2f, spacingRatio * sim->kernelRadius);
-  float dy = dx * 0.8660254f; // triangular lattice for 2D structural rigidity
-
-  std::vector<f32x2> pts;
-  int row = 0;
-  for (float y = minY; y <= maxY + 1e-3f; y += dy, row++) {
-    float xOffset = (row & 1) ? 0.5f * dx : 0.0f;
-    for (float x = minX + xOffset; x <= maxX + 1e-3f; x += dx) {
-      pts.push_back((f32x2){x, y});
-    }
-  }
-
+static int insertSolidPoints(pvfs::Simulation *sim, int materialId, const std::vector<f32x2> &pts, float spacingRatio, int locked, int buildSprings) {
   int count = (int)pts.size();
   pvfs::ParticleData &particles = sim->particles;
   int start = particles.positions[particles.readBufferId].size();
@@ -213,6 +203,72 @@ int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float
     pvfs_build_springs(sim, materialId, std::min(0.95f, spacingRatio * 1.35f));
 
   return count;
+}
+
+int pvfs_add_solid_rect(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings) {
+  if (sim->materials.empty() || !(sim->kernelRadius > 0.0f) || !(spacingRatio > 0.0f) || !std::isfinite(spacingRatio))
+    return 0;
+  if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY))
+    return 0;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+
+  materialId = std::max(0, std::min(materialId, (int)sim->materials.size() - 1));
+  float dx = std::max(1e-2f, spacingRatio * sim->kernelRadius);
+  float dy = dx * 0.8660254f; // triangular lattice for 2D structural rigidity
+
+  std::vector<f32x2> pts;
+  int row = 0;
+  for (float y = minY; y <= maxY + 1e-3f; y += dy, row++) {
+    float xOffset = (row & 1) ? 0.5f * dx : 0.0f;
+    for (float x = minX + xOffset; x <= maxX + 1e-3f; x += dx) {
+      pts.push_back((f32x2){x, y});
+    }
+  }
+
+  return insertSolidPoints(sim, materialId, pts, spacingRatio, locked, buildSprings);
+}
+
+int pvfs_add_solid_rect_aligned(pvfs::Simulation *sim, int materialId, float minX, float minY, float maxX, float maxY, float spacingRatio, int locked, int buildSprings, float originX, float originY) {
+  if (sim->materials.empty() || !(sim->kernelRadius > 0.0f) || !(spacingRatio > 0.0f) || !std::isfinite(spacingRatio))
+    return 0;
+  if (!std::isfinite(minX) || !std::isfinite(minY) || !std::isfinite(maxX) || !std::isfinite(maxY))
+    return 0;
+  if (!std::isfinite(originX) || !std::isfinite(originY))
+    return 0;
+  if (minX > maxX)
+    std::swap(minX, maxX);
+  if (minY > maxY)
+    std::swap(minY, maxY);
+  if (minX == maxX || minY == maxY)
+    return 0;
+
+  materialId = std::max(0, std::min(materialId, (int)sim->materials.size() - 1));
+  float dx = std::max(1e-2f, spacingRatio * sim->kernelRadius);
+  float dy = dx * 0.8660254f;
+  constexpr float eps = 1e-4f;
+
+  std::vector<f32x2> pts;
+  int rowStart = (int)floorf((minY - originY - eps) / dy);
+  int rowEnd = (int)ceilf((maxY - originY - eps) / dy) + 1;
+  for (int row = rowStart; row < rowEnd; row++) {
+    float y = originY + row * dy;
+    if (y < minY - eps || y >= maxY - eps)
+      continue;
+    float xOffset = (row & 1) ? 0.5f * dx : 0.0f;
+    int colStart = (int)floorf((minX - originX - xOffset - eps) / dx);
+    int colEnd = (int)ceilf((maxX - originX - xOffset - eps) / dx) + 1;
+    for (int col = colStart; col < colEnd; col++) {
+      float x = originX + xOffset + col * dx;
+      if (x < minX - eps || x >= maxX - eps)
+        continue;
+      pts.push_back((f32x2){x, y});
+    }
+  }
+
+  return insertSolidPoints(sim, materialId, pts, spacingRatio, locked, buildSprings);
 }
 
 void pvfs_set_max_particles(pvfs::Simulation *sim, int maxParticles) {
@@ -835,6 +891,10 @@ void pvfs_dampen_sim(pvfs::Simulation *sim, float velocityMul) {
 }
 
 void pvfs_set_sim_gravity(pvfs::Simulation *sim, float x, float y) {
+  if (!std::isfinite(x) || !std::isfinite(y))
+    return;
+  sim->gravUnitX = x;
+  sim->gravUnitY = y;
   sim->gravX = 0.005f * x * sim->kernelRadius;
   sim->gravY = 0.005f * y * sim->kernelRadius;
 }

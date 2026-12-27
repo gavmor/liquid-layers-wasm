@@ -159,6 +159,49 @@ int main() {
   assert(pvfs_get_phase_transition_count(chem) > 0);
   pvfs_delete_sim(chem);
 
+  // 10. Upstream ergonomics: locked-anchor translation, preserved gravity across resize,
+  //     masked deletion, global-lattice aligned solid rects, and cross-material springs.
+  pvfs::Simulation *erg = pvfs_new_sim(2048, 6, 2048, 512);
+  pvfs_set_sim_size(erg, 600.0f, 400.0f, 0.0f, 0.0f, 1);
+  for (int m = 0; m < 4; m++)
+    pvfs_add_material(erg, 1.0f, 2.0f, 0.25f, 0.25f);
+  pvfs_set_material_physics(erg, 2, 1.2f, 1.0f, 0.9f);
+  pvfs_set_material_physics(erg, 3, 1.4f, 1.0f, 0.9f);
+  pvfs_set_material_springs(erg, 2, 0.35f, 0.1f, 0.2f, 0.35f, 0.0f);
+  pvfs_set_material_springs(erg, 3, 0.6f, 0.05f, 0.05f, 0.25f, 0.0f);
+
+  int leftN = pvfs_add_solid_rect_aligned(erg, 2, 100.0f, 200.0f, 160.0f, 250.0f, 0.6f, 1, 0, 100.0f, 200.0f);
+  int rightN = pvfs_add_solid_rect_aligned(erg, 3, 160.0f, 200.0f, 220.0f, 250.0f, 0.6f, 1, 0, 100.0f, 200.0f);
+  assert(leftN > 0 && rightN > 0);
+  int springsBuilt = pvfs_build_springs_mask(erg, (1U << 2) | (1U << 3), 0.85f);
+  assert(springsBuilt > 0);
+
+  // Verify at least one spring bridges materials 2 and 3.
+  int scErg = pvfs_get_spring_count(erg);
+  int *sIdx = pvfs_get_spring_indices(erg);
+  uint8_t *mIds = pvfs_get_particle_material_ids(erg);
+  int crossCount = 0;
+  for (int k = 0; k < scErg; k++) {
+    if (mIds[sIdx[2 * k]] != mIds[sIdx[2 * k + 1]])
+      crossCount++;
+  }
+  assert(crossCount > 0);
+
+  // Move locked solids + preserve custom gravity across resize.
+  pvfs_set_sim_gravity(erg, 0.7f, 0.2f);
+  pvfs_set_sim_size(erg, 800.0f, 500.0f, 50.0f, 30.0f, 0);
+  pvfs_add_particles(erg, 50, 0, 150.0f, 230.0f, 270.0f, 280.0f);
+  pvfs_add_particles(erg, 50, 1, 150.0f, 230.0f, 270.0f, 280.0f);
+  for (int s = 0; s < 20; s++)
+    step(erg);
+  assert(pvfs_check_finite(erg) == -1);
+
+  // Masked deletion removes only materials 0 and 1, sparing locked solids 2 and 3.
+  pvfs_delete_particles_masked(erg, 210.0f, 255.0f, 300.0f, (1U << 0) | (1U << 1));
+  assert(pvfs_get_particle_count(erg) == leftN + rightN);
+  assert(pvfs_check_finite(erg) == -1);
+  pvfs_delete_sim(erg);
+
   pvfs_delete_sim(sim2);
   pvfs_delete_sim(sim);
   std::printf("ok   native ASan+UBSan suite passed\n");

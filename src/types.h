@@ -277,6 +277,8 @@ struct Simulation {
 
   float gravX = 0.0f;
   float gravY = 0.0f;
+  float gravUnitX = 0.0f;
+  float gravUnitY = 1.0f;
 
   // Largest unconstrained distance per step, in kernel radii. Collider corrections
   // may exceed it; velocity derived from position deltas is capped independently.

@@ -637,5 +637,96 @@ for (const n of [1, 2]) {
   M._pvfs_delete_sim(sim);
 }
 
+// 19. pvfs_move_sim / pvfs_set_sim_size shifts lockedPositions so anchored solids do not snap back.
+{
+  const sim = newSim();
+  M._pvfs_set_material_physics(sim, 3, 1.4, 1.0, 0.9);
+  const n = M._pvfs_add_solid_rect(sim, 3, 200, 200, 260, 240, 0.65, 1, 0);
+  const before = positions(sim).slice();
+  const dx = 140, dy = 85;
+  M._pvfs_set_sim_size(sim, W + 200, H + 120, dx, dy, 0);
+  step(sim, 40);
+  const after = positions(sim);
+  let maxErr = 0;
+  for (let i = 0; i < n; i++) {
+    maxErr = Math.max(maxErr, Math.hypot(after[2 * i] - (before[2 * i] + dx), after[2 * i + 1] - (before[2 * i + 1] + dy)));
+  }
+  check(maxErr < kr(sim) * 0.5, `locked anchors translate with pvfs_set_sim_size (max err ${maxErr.toFixed(2)}px)`);
+  M._pvfs_delete_sim(sim);
+}
+
+// 20. pvfs_set_sim_size(..., firstTime=0) preserves custom unit gravity set via pvfs_set_sim_gravity.
+{
+  const sim = newSim();
+  M._pvfs_set_sim_gravity(sim, 1.0, 0.0); // horizontal gravity to the right
+  M._pvfs_add_particles(sim, 120, 0, 200, 300, 260, 360);
+  M._pvfs_set_sim_size(sim, 1000, 600, 0, 0, 0); // resize must NOT reset gravity to (0, 1)
+  step(sim, 50);
+  M._pvfs_query_rect(sim, 0, 0, 1000, 600, 1, 2 | 1, M._pvfs_query_out(sim));
+  const o = new Float32Array(M.HEAPF32.buffer, M._pvfs_query_out(sim), 16);
+  check(o[5] > 270 && Math.abs(o[6] - 330) < 20, `custom gravity survives resize (centroid ${o[5].toFixed(1)}, ${o[6].toFixed(1)})`);
+  M._pvfs_delete_sim(sim);
+}
+
+// 21. pvfs_delete_particles_masked deletes only masked materials and spares unmasked solids.
+{
+  const sim = newSim();
+  M._pvfs_add_particles(sim, 100, 0, 300, 300, 360, 360);
+  M._pvfs_add_particles(sim, 100, 1, 300, 300, 360, 360);
+  const solidN = M._pvfs_add_solid_rect(sim, 3, 300, 300, 360, 360, 0.7, 1, 0);
+  // Drain materials 0 and 1 across the entire region; material 3 must remain completely untouched.
+  M._pvfs_delete_particles_masked(sim, 330, 330, 200, (1 << 0) | (1 << 1));
+  const mats = Array.from(materials(sim));
+  check(count(sim) === solidN && mats.every(m => m === 3), `delete_particles_masked removed fluids, kept all ${solidN} solids`);
+  M._pvfs_delete_sim(sim);
+}
+
+// 22. pvfs_add_solid_rect_aligned packs abutting rects on one lattice with zero duplicates,
+//     and pvfs_build_springs_mask welds cross-material bonds that snap on corrosion.
+{
+  const sim = M._pvfs_new_sim(4000, 6, 4000, 1024);
+  M._pvfs_set_sim_size(sim, W, H, 0, 0, 1);
+  for (let i = 0; i < 4; i++) M._pvfs_add_material(sim, 1, 2, .25, .25);
+  M._pvfs_set_sim_gravity(sim, 0, 0.5);
+  M._pvfs_set_parameters(sim, 6.0, .08, .15, 2.0, 1.0, 1.0, 1.2, 1.4);
+  M._pvfs_set_material_physics(sim, 2, 1.2, 1.0, 0.9);
+  M._pvfs_set_material_physics(sim, 3, 1.4, 1.0, 0.9);
+  M._pvfs_set_material_springs(sim, 2, 0.4, 0.08, 0.2, 0.4, 0.0);
+  M._pvfs_set_material_springs(sim, 3, 0.7, 0.04, 0.05, 0.25, 0.0);
+  M._pvfs_set_reaction(sim, 1, 2, 0.15, 0.5, -1, 0, 0);
+
+  const spacing = 0.65;
+  const dx = spacing * kr(sim);
+  const leftN = M._pvfs_add_solid_rect_aligned(sim, 2, 400, 300, 480, 360, spacing, 0, 0, 400, 300);
+  const rightN = M._pvfs_add_solid_rect_aligned(sim, 3, 480, 300, 560, 360, spacing, 0, 0, 400, 300);
+  const pos = positions(sim);
+  const total = count(sim);
+  let minPairDist = Infinity;
+  for (let i = 0; i < total; i++) {
+    for (let j = i + 1; j < total; j++) {
+      const d = Math.hypot(pos[2 * i] - pos[2 * j], pos[2 * i + 1] - pos[2 * j + 1]);
+      if (d < minPairDist) minPairDist = d;
+    }
+  }
+  check(leftN > 0 && rightN > 0 && minPairDist > dx * 0.95, `aligned abutting rects have zero duplicate seam particles (min dist ${minPairDist.toFixed(2)} vs dx ${dx.toFixed(2)})`);
+
+  const built = M._pvfs_build_springs_mask(sim, (1 << 2) | (1 << 3), spacing * 1.35);
+  const mats = materials(sim);
+  const idx = new Int32Array(M.HEAP32.buffer, M._pvfs_get_spring_indices(sim), M._pvfs_get_spring_count(sim) * 2);
+  let crossBefore = 0;
+  for (let s = 0; s < idx.length; s += 2) if (mats[idx[s]] !== mats[idx[s + 1]]) crossBefore++;
+  check(built > 0 && crossBefore > 0, `build_springs_mask created ${crossBefore} cross-material seam springs (${built} total)`);
+
+  // Corrode the softer side below its breakCharge (0.4): cross-material springs must sever.
+  M._pvfs_set_particle_charges(sim, 480, 330, 30, 2, 0.2);
+  step(sim, 2);
+  const matsAfter = materials(sim);
+  const idxAfter = new Int32Array(M.HEAP32.buffer, M._pvfs_get_spring_indices(sim), M._pvfs_get_spring_count(sim) * 2);
+  let crossAfter = 0;
+  for (let s = 0; s < idxAfter.length; s += 2) if (matsAfter[idxAfter[s]] !== matsAfter[idxAfter[s + 1]]) crossAfter++;
+  check(crossAfter < crossBefore && allFinite(sim), `cross-material springs snapped when softer endpoint corroded (${crossBefore} -> ${crossAfter})`);
+  M._pvfs_delete_sim(sim);
+}
+
 console.log(failures ? `\n${failures} failure(s)` : '\nall passed');
 process.exit(failures ? 1 : 0);

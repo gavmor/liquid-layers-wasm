@@ -1,6 +1,6 @@
 {
   "name": "liquid-layers-wasm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Fast 2D multi-phase fluid simulation in C++23 + WebAssembly SIMD128 with particle chemistry and Clavet viscoelastic springs",
   "license": "MIT",
   "type": "module",
@@ -9,6 +9,7 @@
   "exports": {
     ".": {
       "types": "./dist/pvfs2d.d.ts",
+      "browser": "./dist/pvfs2d.browser.js",
       "import": "./dist/pvfs2d.js",
       "default": "./dist/pvfs2d.js"
     }

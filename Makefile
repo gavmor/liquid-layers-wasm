@@ -10,6 +10,7 @@ build:
 dist: build
 	@mkdir -p dist
 	cp $(BUILD_DIR)/pvfs2d_single.js dist/pvfs2d.js
+	cp $(BUILD_DIR)/pvfs2d_browser.js dist/pvfs2d.browser.js
 	cp $(BUILD_DIR)/pvfs2d_single.d.ts dist/pvfs2d.d.ts
 
 test: build

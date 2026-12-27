@@ -16,6 +16,11 @@ void pvfs_set_material_springs(pvfs::Simulation *sim, int materialId, float spri
 EMSCRIPTEN_KEEPALIVE
 int pvfs_build_springs(pvfs::Simulation *sim, int materialId, float maxDistRatio);
 
+// Like pvfs_build_springs, connecting any pair of particles whose material id bits are set
+// in materialMask (enabling cross-material viscoelastic bonds across composite solids).
+EMSCRIPTEN_KEEPALIVE
+int pvfs_build_springs_mask(pvfs::Simulation *sim, uint32_t materialMask, float maxDistRatio);
+
 // Removes all active springs.
 EMSCRIPTEN_KEEPALIVE
 void pvfs_clear_springs(pvfs::Simulation *sim);

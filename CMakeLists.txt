@@ -41,12 +41,19 @@ target_compile_options(pvfs2d PRIVATE ${PVFS_COMPILE_OPTIONS})
 target_link_options(pvfs2d PRIVATE ${PVFS_LINK_OPTIONS}
   -sENVIRONMENT=web,worker,node -sEXPORT_ES6=1 -sMODULARIZE=1 -sEXPORT_NAME=pvfs --emit-tsd pvfs2d.d.ts)
 
-# Single-file ES module build (WASM inlined) for zero-config Vite/Node/GitHub Pages package imports.
+# Single-file ES module build (WASM inlined) for Node/universal consumers.
 add_executable(pvfs2d_single ${PVFS_SOURCES})
 set_target_properties(pvfs2d_single PROPERTIES SUFFIX ".js")
 target_compile_options(pvfs2d_single PRIVATE ${PVFS_COMPILE_OPTIONS})
 target_link_options(pvfs2d_single PRIVATE ${PVFS_LINK_OPTIONS}
   -sENVIRONMENT=web,worker,node -sEXPORT_ES6=1 -sMODULARIZE=1 -sEXPORT_NAME=pvfs -sSINGLE_FILE=1 --emit-tsd pvfs2d_single.d.ts)
+
+# Browser/worker-only single-file ES module build (no node:module imports, clean for Vite/bundlers).
+add_executable(pvfs2d_browser ${PVFS_SOURCES})
+set_target_properties(pvfs2d_browser PROPERTIES SUFFIX ".js")
+target_compile_options(pvfs2d_browser PRIVATE ${PVFS_COMPILE_OPTIONS})
+target_link_options(pvfs2d_browser PRIVATE ${PVFS_LINK_OPTIONS}
+  -sENVIRONMENT=web,worker -sEXPORT_ES6=1 -sMODULARIZE=1 -sEXPORT_NAME=pvfs -sSINGLE_FILE=1)
 
 set(WEB_FILES
   index.html

@@ -9,6 +9,10 @@ void pvfs_delete_particles(pvfs::Simulation *sim, float centerX, float centerY, 
 EMSCRIPTEN_KEEPALIVE
 void pvfs_delete_particles_of_material(pvfs::Simulation *sim, float centerX, float centerY, float radius, int materialId);
 
+// Deletes particles inside the circle whose material id bit is set in materialMask.
+EMSCRIPTEN_KEEPALIVE
+void pvfs_delete_particles_masked(pvfs::Simulation *sim, float centerX, float centerY, float radius, uint32_t materialMask);
+
 EMSCRIPTEN_KEEPALIVE
 void pvfs_drag_particles(pvfs::Simulation *sim, float centerX, float centerY, float radius, float velX, float velY);
 
