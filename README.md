@@ -10,6 +10,8 @@ The entire Release solver compiles to a **~50 KB `.wasm` binary** (with TypeScri
 
 **[Try the live demo → grantkot.com/ll](https://grantkot.com/ll/)**
 
+**[Try the fork's Corrosion Lab → www.gavmor.com/liquid-layers-wasm/](https://www.gavmor.com/liquid-layers-wasm/)** — interactive acid corrosion and viscoelastic metal springs built on this fork's chemistry and solver additions.
+
 ---
 
 ## Features
